@@ -1,3 +1,4 @@
+import type { Text } from "@codemirror/state";
 import MarkdownIt from "markdown-it";
 
 export interface HeadingItem {
@@ -58,6 +59,25 @@ export function parseHeadings(markdown: string): HeadingItem[] {
     if (text) headings.push({ level: Number(tag.slice(1)), line: map[0] + 1, text });
   }
   return headings;
+}
+
+const outlines = new WeakMap<Text, HeadingItem[]>();
+export function documentHeadings(doc: Text): HeadingItem[] {
+  const existing = outlines.get(doc);
+  if (existing) return existing;
+  const headings = parseHeadings(doc.toString());
+  outlines.set(doc, headings);
+  return headings;
+}
+
+export function headingLineAt(items: HeadingItem[], line: number): number {
+  let start = 0, end = items.length;
+  while (start < end) {
+    const middle = (start + end) >>> 1;
+    if (items[middle].line <= line) start = middle + 1;
+    else end = middle;
+  }
+  return start > 0 ? items[start - 1].line : -1;
 }
 
 export function buildOutlineTree(items: HeadingItem[]): OutlineNode[] {

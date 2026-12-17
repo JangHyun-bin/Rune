@@ -923,7 +923,7 @@ fn parse_frontmatter_values(markdown: &str, key: &str) -> Vec<String> {
     if markdown_body(source).len() == source.len() {
         return Vec::new();
     }
-    let mut lines = source.lines().skip(1);
+    let lines = source.lines().skip(1);
     let mut values = Vec::new();
     let mut in_list = false;
     for line in lines {

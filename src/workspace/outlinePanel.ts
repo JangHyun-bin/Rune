@@ -1,4 +1,4 @@
-import { buildOutlineTree, filterOutlineTree, type HeadingItem, type OutlineNode } from "../editor/outline";
+import { buildOutlineTree, filterOutlineTree, headingLineAt, type HeadingItem, type OutlineNode } from "../editor/outline";
 import { t } from "../i18n/i18n";
 
 export interface OutlinePanel {
@@ -49,28 +49,26 @@ export function mountOutlinePanel(el: HTMLElement, onJump: (line: number) => voi
     return result;
   }
 
-  function activeHeadingLine(): number {
-    return [...items].reverse().find((item) => item.line <= activeLine)?.line ?? -1;
-  }
-
-  function visibleActiveLine(visible: Set<number>): number {
-    const line = activeHeadingLine();
-    return visible.has(line) ? line : -1;
-  }
+  let highlighted: HTMLButtonElement | undefined;
+  let tabStop: HTMLButtonElement | undefined;
 
   function focusRow(line: number): void {
     rowByLine.get(line)?.focus();
   }
 
   function updateActive(reveal: boolean): void {
-    const visible = new Set(rowByLine.keys());
-    const line = visibleActiveLine(visible);
-    for (const [rowLine, row] of rowByLine) {
-      row.classList.toggle("active", rowLine === line);
-      row.tabIndex = rowLine === line ? 0 : -1;
+    const line = headingLineAt(items, activeLine);
+    const row = rowByLine.get(line);
+    if (row !== highlighted || !tabStop) {
+      highlighted?.classList.remove("active");
+      row?.classList.add("active");
+      highlighted = row;
+      if (tabStop) tabStop.tabIndex = -1;
+      tabStop = row ?? rowByLine.values().next().value;
+      if (tabStop) tabStop.tabIndex = 0;
     }
-    if (reveal && line >= 0 && line !== lastRevealedLine) {
-      rowByLine.get(line)?.scrollIntoView({ block: "nearest" });
+    if (reveal && row && line !== lastRevealedLine) {
+      row.scrollIntoView({ block: "nearest" });
       lastRevealedLine = line;
     }
   }
@@ -110,6 +108,7 @@ export function mountOutlinePanel(el: HTMLElement, onJump: (line: number) => voi
   function draw(focusLine: number | null = null): void {
     list.replaceChildren();
     rowByLine.clear();
+    highlighted = tabStop = undefined;
     const visible = visibleNodes();
 
     if (visible.length === 0) {
@@ -149,6 +148,7 @@ export function mountOutlinePanel(el: HTMLElement, onJump: (line: number) => voi
 
       const row = document.createElement("button");
       row.type = "button";
+      row.tabIndex = -1;
       row.className = "outline-row";
       row.textContent = node.text;
       row.title = node.text;

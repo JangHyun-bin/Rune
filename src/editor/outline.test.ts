@@ -1,9 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { buildOutlineTree, filterOutlineTree, parseHeadings } from "./outline";
+import { Text } from "@codemirror/state";
+import { buildOutlineTree, documentHeadings, filterOutlineTree, headingLineAt, parseHeadings } from "./outline";
 import fixture from "../../fixtures/markdown/headings.json";
 import { mdRender } from "../export/render";
 
 describe("parseHeadings", () => {
+  it("reuses an immutable outline and selects the nearest preceding heading", () => {
+    const doc = Text.of(["", "# One", "", "## Two", "", "end"]);
+    const headings = documentHeadings(doc);
+    expect(documentHeadings(doc)).toBe(headings);
+    expect([1, 2, 3, 4, 5, 6].map((n) => headingLineAt(headings, n))).toEqual([-1, 2, 2, 4, 4, 4]);
+    const edited = doc.replace(0, 0, Text.of(["# New", ""]));
+    expect(documentHeadings(edited).map(({ line }) => line)).toEqual([1, 3, 5]);
+    expect(headingLineAt([], 1)).toBe(-1);
+  });
+
   it("agrees with publication and the workspace index on source headings and lines", () => {
     for (const markdown of [fixture.markdown, fixture.markdown.replace(/\n/g, "\r\n")]) {
       const rendered: { text: string; level: number }[] = [];

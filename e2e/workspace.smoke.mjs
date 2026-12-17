@@ -5,6 +5,7 @@ const state = process.env.RUNE_WDIO_STATE_DIR;
 const folder = join(state, "Book");
 const part = join(folder, "Part");
 const entry = join(part, "entry.MARKDOWN");
+const replaced = "# Replaced\n\nAnother section\n---\n";
 
 async function waitForWorkspace(predicate, message) {
   let latest;
@@ -26,10 +27,19 @@ describe("external workspace changes", () => {
     await $('html[data-wdio-ready="true"]').waitForExist();
     await waitForWorkspace((s) => s.paths.length === 2 && s.targets.includes("Initial"), "Initial index");
     const tmp = join(part, ".rune-write");
-    writeFileSync(tmp, "# Replaced\n");
+    writeFileSync(tmp, replaced);
     renameSync(tmp, entry);
-    await waitForWorkspace((s) => s.text === "# Replaced\n" && s.targets.includes("Replaced")
-      && s.headings.includes("Replaced") && !s.headings.includes("Initial"), "Atomic replacement");
+    await waitForWorkspace((s) => s.text === replaced && s.targets.includes("Replaced")
+      && s.headings.includes("Replaced") && s.headings.includes("Another section")
+      && !s.headings.includes("Initial"), "Atomic replacement");
+    const cursorRows = await browser.execute(() => {
+      const view = window.__RUNE_EDITOR_TEST__.view();
+      return [3, 4, 1].map((line) => {
+        view.dispatch({ selection: { anchor: view.state.doc.line(line).from } });
+        return Array.from(document.querySelectorAll(".outline-row.active"), (row) => row.textContent);
+      });
+    });
+    expect(cursorRows).toEqual([["Another section"], ["Another section"], ["Replaced"]]);
 
     const extra = join(part, "new.md");
     writeFileSync(extra, "# Added");
@@ -46,7 +56,7 @@ describe("external workspace changes", () => {
     await waitForWorkspace((s) => s.conflict && s.text.startsWith("Unpublished ")
       && s.paths.length === 3 && s.paths.filter((p) => p.includes("Renamed")).length === 2
       && s.targets.includes("Replaced") && s.targets.includes("Latest"), "Parent folder rename");
-    expect(readFileSync(join(renamed, "entry.MARKDOWN"), "utf8")).toBe("# Replaced\n");
+    expect(readFileSync(join(renamed, "entry.MARKDOWN"), "utf8")).toBe(replaced);
     rmSync(renamed, { recursive: true });
     await waitForWorkspace((s) => s.paths.length === 1 && s.headings.join() === "Home"
       && s.targets.join() === "Home" && s.conflict && s.text.startsWith("Unpublished "), "Directory deletion");

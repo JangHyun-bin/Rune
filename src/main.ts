@@ -44,7 +44,7 @@ import { mountSearchPanel } from "./workspace/searchPanel";
 import { mountFindReplacePanel, type FindReplacePanel } from "./workspace/findReplacePanel";
 import { mountSettingsPanel } from "./workspace/settingsPanel";
 import { mountLayoutModeControl, normalizeEditorMode, type LayoutModeControl } from "./workspace/layoutModeControl";
-import { parseHeadings } from "./editor/outline";
+import { documentHeadings } from "./editor/outline";
 import { mountOutlinePanel, type OutlinePanel } from "./workspace/outlinePanel";
 import { showLanguagePicker } from "./workspace/languagePicker";
 import { mountHelpPanel } from "./workspace/helpPanel";
@@ -924,11 +924,11 @@ function refreshTitle(): void {
 function refreshDocumentUI(): void {
   window.clearTimeout(editorRefreshTimer);
   editorRefreshTimer = undefined;
-  const text = activePane().activeText();
-  chrome.setWordCount(text);
-  outlinePanel.render(parseHeadings(text));
+  const doc = activeView().state.doc;
+  chrome.setWordCount(doc);
+  outlinePanel.render(documentHeadings(doc));
   refreshCursor();
-  if (propertiesVisible) propertiesPanel?.render(text);
+  if (propertiesVisible) propertiesPanel?.render(activePane().activeText());
   void refreshReferences();
   broadcastViewWindowContext();
 }

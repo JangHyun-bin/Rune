@@ -1,10 +1,11 @@
-import { countWords } from "./wordcount";
+import type { Text } from "@codemirror/state";
+import { countDocumentWords } from "./wordcount";
 import { t } from "../i18n/i18n";
 import { sparkleSvg } from "../brand/sparkle";
 
 export interface Chrome {
   setTitle(name: string, dirty: boolean): void;
-  setWordCount(text: string): void;
+  setWordCount(doc: Text): void;
   setCursor(line: number, col: number): void;
   relabel(): void;
 }
@@ -63,8 +64,8 @@ export function mountChrome(
       const title = dirty ? `${name} *` : name;
       if (title !== document.title) document.title = title;
     },
-    setWordCount(text) {
-      left.textContent = t("status.words", { n: countWords(text) });
+    setWordCount(doc) {
+      left.textContent = t("status.words", { n: countDocumentWords(doc) });
     },
     setCursor(line, col) {
       lineCol.textContent = t("status.lineCol", { line, col });
