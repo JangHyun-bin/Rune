@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
+    "bench:editor": "node e2e/run-benchmark.mjs",
     "test:e2e:publication": "node e2e/run-publication.mjs",
     "test:e2e:editor": "node e2e/run-editor.mjs",
     "test:e2e:workbench": "wdio run wdio.conf.mjs --spec e2e/workbench.smoke.mjs && wdio run wdio.conf.mjs --spec e2e/workbench.docking.smoke.mjs && wdio run wdio.conf.mjs --spec e2e/workbench.restore.smoke.mjs",
