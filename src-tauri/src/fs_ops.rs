@@ -21,6 +21,12 @@ fn replaceable_file(path: &Path) -> Result<Option<fs::Metadata>, String> {
             path.display()
         )),
         Ok(meta) if !meta.is_file() => Err(format!("Not a regular file: {}", path.display())),
+        // A writable directory can allow rename over a read-only document.
+        // Check the destination both before staging and immediately before commit.
+        Ok(meta) if meta.permissions().readonly() => Err(format!(
+            "Read-only file. Use Save As to keep your changes: {}",
+            path.display()
+        )),
         Ok(meta) => Ok(Some(meta)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("Inspect file '{}' failed: {e}", path.display())),
@@ -411,6 +417,49 @@ mod tests {
         write_text_file_atomic(&file, "v1").unwrap();
         write_text_file_atomic(&file, "v2 longer").unwrap();
         assert_eq!(read_text_file(&file).unwrap(), "v2 longer");
+    }
+
+    #[test]
+    fn read_only_documents_survive_autosave_and_a_late_permission_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.md");
+        fs::write(&file, "original").unwrap();
+        let staged = stage_bytes(&file, b"earlier draft").unwrap();
+        let writable = file.metadata().unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        fs::set_permissions(&file, locked).unwrap();
+        let late = commit_temp(&file, staged);
+        let autosave = write_text_file_if_unchanged(&file, Some("original"), "later draft");
+        let original = fs::read_to_string(&file).unwrap();
+        fs::set_permissions(&file, writable).unwrap();
+        assert!(late.is_err(), "a file locked during staging was replaced");
+        assert!(autosave.is_err());
+        assert_eq!(original, "original");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(write_text_file_if_unchanged(&file, Some("original"), "retry").unwrap());
+    }
+
+    #[test]
+    fn interrupted_staging_leaves_the_original_and_allows_retry() {
+        const CHILD: &str = "RUNE_TEST_STAGING_CHILD";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let _staged = stage_bytes(Path::new(&path), b"unfinished").unwrap();
+            // Skip destructors just as an unexpected process exit would.
+            std::process::exit(73);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.md");
+        fs::write(&file, "original").unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "fs_ops::tests::interrupted_staging_leaves_the_original_and_allows_retry"])
+            .env(CHILD, &file)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+        assert!(write_text_file_if_unchanged(&file, Some("original"), "retry").unwrap());
+        assert_eq!(fs::read_to_string(file).unwrap(), "retry");
     }
 
     #[test]
