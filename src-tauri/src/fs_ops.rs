@@ -13,7 +13,22 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
 // 임시 file 쓰기와 fsync는 lock 밖에서 수행. 다른 process의 쓰기는 통제할 수 없음.
 static COMMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+// rename은 symlink의 대상 대신 link 자체를 교체. 대상과 link를 모두 보존하고 초안은 Save As로 저장.
+fn replaceable_file(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => Err(format!(
+            "Cannot replace a symlink. Use Save As to choose a regular file: {}",
+            path.display()
+        )),
+        Ok(meta) if !meta.is_file() => Err(format!("Not a regular file: {}", path.display())),
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Inspect file '{}' failed: {e}", path.display())),
+    }
+}
+
 pub(crate) fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
+    let existing = replaceable_file(path)?;
     let parent = path.parent().ok_or_else(|| format!("invalid path: {}", path.display()))?;
     let mut temp = tempfile::Builder::new()
         .prefix(".rune-")
@@ -21,11 +36,9 @@ pub(crate) fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTe
         .map_err(|e| format!("create temp failed '{}': {e}", path.display()))?;
     temp.write_all(bytes)
         .map_err(|e| format!("write temp failed '{}': {e}", path.display()))?;
-    if let Ok(metadata) = fs::metadata(path) {
-        if metadata.is_file() {
-            temp.as_file().set_permissions(metadata.permissions())
-                .map_err(|e| format!("set permissions failed '{}': {e}", path.display()))?;
-        }
+    if let Some(metadata) = existing {
+        temp.as_file().set_permissions(metadata.permissions())
+            .map_err(|e| format!("set permissions failed '{}': {e}", path.display()))?;
     }
     temp.as_file().sync_all()
         .map_err(|e| format!("sync failed '{}': {e}", path.display()))?;
@@ -33,6 +46,7 @@ pub(crate) fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTe
 }
 
 pub(crate) fn commit_temp(path: &Path, temp: tempfile::NamedTempFile) -> Result<(), String> {
+    replaceable_file(path)?;
     temp.persist(path)
         .map(|_| ())
         .map_err(|e| format!("rename failed '{}': {}", path.display(), e.error))
@@ -459,6 +473,35 @@ mod tests {
         fs::remove_file(&file).unwrap();
         assert!(!write_text_file_if_unchanged(&file, Some("created"), "recreated").unwrap());
         assert!(!file.exists());
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn saves_never_replace_a_symlink_or_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("original.md");
+        let link = dir.path().join("shortcut.md");
+        fs::write(&target, "original").unwrap();
+        let staged = stage_bytes(&link, b"staged before the link appeared").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
+            eprintln!("File symlinks unavailable on this runner");
+            return;
+        }
+        assert_eq!(read_text_file(&link).unwrap(), "original");
+        assert!(commit_temp(&link, staged).unwrap_err().contains("symlink"));
+        let result = write_text_file_if_unchanged(&link, Some("original"), "draft");
+        assert!(result.unwrap_err().contains("symlink"));
+        assert!(write_text_file_atomic(&link, "draft").is_err());
+        assert!(link.is_symlink());
+        assert_eq!(read_text_file(&target).unwrap(), "original");
+        fs::remove_file(&target).unwrap();
+        assert!(write_text_file_if_unchanged(&link, None, "new").is_err());
+        assert!(link.is_symlink());
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
