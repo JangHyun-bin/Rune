@@ -1,6 +1,7 @@
 name: release
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - "v*"
@@ -14,6 +15,9 @@ concurrency:
 
 jobs:
   preflight:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
     runs-on: ubuntu-22.04
     steps:
       - name: Require release signing credentials
@@ -49,9 +53,13 @@ jobs:
           fi
 
   verify-source:
+    permissions:
+      contents: read
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -81,8 +89,16 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Verify tag and project versions
-        run: node tools/verify-version.mjs --tag "$GITHUB_REF_NAME"
+      - name: Verify source revision and project versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            node tools/verify-version.mjs --tag "$GITHUB_REF_NAME"
+          else
+            node tools/verify-version.mjs
+          fi
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$(git rev-parse HEAD)"
 
       - name: Test frontend
         run: npm test -- --run
@@ -104,6 +120,8 @@ jobs:
       - run: node tools/verify-production.mjs
 
   native-workbench-smoke:
+    permissions:
+      contents: read
     needs: verify-source
     timeout-minutes: 30
     strategy:
@@ -119,6 +137,8 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Linux dependencies
         if: matrix.os == 'linux'
@@ -255,6 +275,8 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Linux dependencies
         if: matrix.os == 'linux'
@@ -324,23 +346,28 @@ jobs:
         if: matrix.os == 'windows'
         run: node tools/verify-version.mjs --windows-config
 
-      - name: Build and upload
-        uses: tauri-apps/tauri-action@v0
+      - name: Sign and notarize, uploading only for release tags
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && secrets.GITHUB_TOKEN || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Rune ${{ github.ref_name }}"
+          tagName: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          releaseName: ${{ github.event_name == 'push' && format('Rune {0}', github.ref_name) || '' }}
           releaseBody: |
-            Download: Choose the installer for your OS from the Assets below.
+            Save open manuscripts before updating from v1.0.3. Its updater may exit
+            before the most recent edits reach disk. Choose the installer for your OS below.
+
+            Rune now protects conflicting drafts during saves, tab moves and restarts.
+            Large manuscripts and workspace changes need less editing work. Word exports
+            honor page size and margins. See the release notes in the repository for details.
 
             Windows installers are not Authenticode-signed. A SmartScreen
             "Unknown publisher" warning is expected; the release workflow still
@@ -349,16 +376,21 @@ jobs:
             DOCX and EPUB publishing uses an optional Pandoc installation. Pandoc
             is not bundled with Rune; HTML and PDF publishing work without it.
 
-            다운로드: 아래 Assets에서 OS에 맞는 설치본을 받으세요.
+            v1.0.3에서 올릴 때는 먼저 원고를 저장해 주세요. 기존 updater가 마지막 편집
+            내용을 저장하기 전에 종료될 수 있습니다. OS에 맞는 설치본을 선택해 주세요.
 
-            Windows 설치본은 Authenticode 서명되지 않아 SmartScreen의
-            "알 수 없는 게시자" 경고가 표시될 수 있습니다. 릴리스 워크플로에서
-            자동 설치와 앱 실행을 별도로 검증합니다.
-          releaseDraft: false
+            저장과 tab 이동, 재시작 중 충돌하는 초안을 보존합니다. 대용량 원고 편집과
+            workspace 변경 처리를 개선하고 Word 출력에 용지 크기와 여백을 반영했습니다.
+
+            Windows 설치본은 Authenticode 미서명 상태로 SmartScreen의
+            "알 수 없는 게시자" 경고가 나타날 수 있습니다. 자동 설치와 실행은 별도 검증합니다.
+          releaseDraft: true
           prerelease: true
           generateReleaseNotes: true
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }} ${{ matrix.config_args }} -- --locked
+
+      - run: node tools/verify-production.mjs
 
       - name: Verify notarized macOS install and launch
         if: matrix.os == 'macos'
@@ -401,119 +433,54 @@ jobs:
           dbus-run-session -- xvfb-run -a node tools/verify-updater.mjs --signed
 
   verify-release-assets:
+    if: github.event_name == 'push'
     needs: build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
-      - name: Verify complete updater release
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify draft payloads, routes and signatures, then attach checksums
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          mapfile -t assets < <(
-            gh release view "${GITHUB_REF_NAME}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --json assets \
-              --jq '.assets[].name'
-          )
-          required=(
-            "latest.json"
-            "Rune_${version}_aarch64.dmg"
-            "Rune_${version}_x64.dmg"
-            "Rune_aarch64.app.tar.gz"
-            "Rune_aarch64.app.tar.gz.sig"
-            "Rune_x64.app.tar.gz"
-            "Rune_x64.app.tar.gz.sig"
-            "Rune_${version}_x64-setup.exe"
-            "Rune_${version}_x64-setup.exe.sig"
-            "Rune_${version}_x64_en-US.msi"
-            "Rune_${version}_x64_en-US.msi.sig"
-            "Rune_${version}_amd64.AppImage"
-            "Rune_${version}_amd64.AppImage.sig"
-            "Rune_${version}_amd64.deb"
-            "Rune_${version}_amd64.deb.sig"
-            "Rune-${version}-1.x86_64.rpm"
-            "Rune-${version}-1.x86_64.rpm.sig"
-          )
-          for expected in "${required[@]}"; do
-            if ! printf '%s\n' "${assets[@]}" | grep -Fxq "${expected}"; then
-              echo "Missing release asset: ${expected}" >&2
-              exit 1
-            fi
-          done
-
-          gh release download "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --pattern latest.json \
-            --dir "${RUNNER_TEMP}"
-          jq -e \
-            --arg version "${version}" \
-            --arg tag "${GITHUB_REF_NAME}" \
-            '. as $release |
-             $release.version == $version and
-             ($release.notes | contains("Unknown publisher")) and
-             ($release.notes | contains("알 수 없는 게시자")) and
-             (["darwin-aarch64", "darwin-aarch64-app",
-               "darwin-x86_64", "darwin-x86_64-app",
-               "linux-x86_64", "linux-x86_64-appimage", "linux-x86_64-deb", "linux-x86_64-rpm",
-               "windows-x86_64", "windows-x86_64-nsis", "windows-x86_64-msi"] |
-               all(. as $platform |
-                 ($release.platforms[$platform].signature | length > 0) and
-                 ($release.platforms[$platform].url | contains("/releases/download/" + $tag + "/"))))' \
-            "${RUNNER_TEMP}/latest.json"
-
-      - name: Verify release channel
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          if [[ "${version}" == *-* ]]; then
-            test "$(gh release view "${GITHUB_REF_NAME}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --json isPrerelease \
-              --jq '.isPrerelease')" = "true"
-            test "$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" \
-              --jq '.tag_name')" != "${GITHUB_REF_NAME}"
-          fi
-
-      - name: Publish and verify SHA-256 checksums
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          artifact_dir="${RUNNER_TEMP}/release-assets"
-          mkdir -p "${artifact_dir}"
-          gh release download "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --dir "${artifact_dir}"
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          tag="$GITHUB_REF_NAME"
+          dir="$RUNNER_TEMP/release-assets"
+          mkdir "$dir"
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+          gh release download "$tag" --dir "$dir"
+          python3 tools/verify-release.py "$dir" "$GITHUB_REPOSITORY" "$tag"
           (
-            cd "${artifact_dir}"
-            find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\0' |
-              sort -z |
-              xargs -0 sha256sum > SHA256SUMS.txt
-            sha256sum --check SHA256SUMS.txt
+            cd "$dir"
+            find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\0' |
+              sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/SHA256SUMS.txt"
+            mv "$RUNNER_TEMP/SHA256SUMS.txt" .
           )
-          gh release upload "${GITHUB_REF_NAME}" \
-            "${artifact_dir}/SHA256SUMS.txt" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --clobber
-          gh release view "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --json assets \
-            --jq '.assets[].name' |
-            grep -Fxq 'SHA256SUMS.txt'
+          gh release upload "$tag" "$dir/SHA256SUMS.txt" --clobber
+          gh release download "$tag" --pattern SHA256SUMS.txt --dir "$dir" --clobber
+          python3 tools/verify-release.py "$dir" "$GITHUB_REPOSITORY" "$tag" --checksums
 
   promote:
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: github.event_name == 'push'
     needs: verify-release-assets
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
-      - name: Mark release as latest
+      - name: Publish the verified draft and check its channel
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release edit "${GITHUB_REF_NAME}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --prerelease=false \
-            --latest
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          if [[ "$tag" == *-* ]]; then
+            gh release edit "$tag" --repo "$repo" --draft=false --prerelease=true
+            test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" != "$tag"
+          else
+            gh release edit "$tag" --repo "$repo" --draft=false --prerelease=false --latest
+            test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = "$tag"
+          fi
