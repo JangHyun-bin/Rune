@@ -40,7 +40,7 @@ import {
   type PaletteItem,
   type WorkspaceHeading,
 } from "./workspace/commandPalette";
-import { exportHtml, exportPdf, printHtmlDocument, showHtmlPreview } from "./export/exportDoc";
+import { exportHtml, exportPdf } from "./export/exportDoc";
 import { mountSearchPanel } from "./workspace/searchPanel";
 import { mountFindReplacePanel, type FindReplacePanel } from "./workspace/findReplacePanel";
 import { mountSettingsPanel } from "./workspace/settingsPanel";
@@ -59,7 +59,7 @@ import { clearFindHighlights, findHighlightExtension, setFindHighlights } from "
 import { createSettingsSaveScheduler, DEFAULT_LAYOUT, normalizeLayoutSettings, normalizePersistedWorkbenchLayout, parseLayoutSettingsJson, serializeLayoutSettings, type LayoutSettings, type ResolvedLayoutSettings } from "./workspace/layoutSettings";
 import { clampEditorFontScale, stepEditorFontScale, EDITOR_FONT_DEFAULT, clampUiScale, UI_SCALE_DEFAULT } from "./theme/scale";
 import { createPaneWorkspace, type PaneWorkspace } from "./workspace/paneWorkspace";
-import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { normalizePaneWorkspaceSnapshot } from "./workspace/panePersistence";
 import { createRecoverySession } from "./workspace/recoverySession";
 import { dropZoneRect, firstMarkdownPath, hitPaneDropZone, physicalToCssPoint } from "./workspace/dropTargets";
@@ -95,23 +95,16 @@ import { citationCompletionSource, citationLintExtension } from "./editor/citati
 import { mountBacklinksPanel, type BacklinksPanel, type BacklinksPanelState } from "./workspace/backlinksPanel";
 import { mountPropertiesPanel, type PropertiesPanel } from "./workspace/propertiesPanel";
 import { mountTagsPanel, type TagsPanel } from "./workspace/tagsPanel";
-import { mountProjectPanel, projectManifestPath, projectRelativePath, type ProjectMove, type ProjectPanel } from "./workspace/projectPanel";
+import { mountProjectPanel, type ProjectMove, type ProjectPanel } from "./workspace/projectPanel";
 import {
   buildReferenceItems,
   mountReferencesPanel,
   type ReferencesPanel,
   type ReferencesPanelState,
 } from "./workspace/referencesPanel";
-import {
-  buildProjectPublication,
-  materializeProjectHtml,
-  materializeProjectHtmlForOutput,
-  projectOutputPath,
-  type ProjectDocument,
-  type ProjectPublication,
-} from "./project/projectExport";
-import { activePublishingProfile, parseProject, serializeProject, type PublishingProfile, type RuneProject } from "./project/project";
-import { hasFatalProjectDiagnostics, inspectProject, type ProjectDiagnostic, type ProjectInspection } from "./project/projectPreflight";
+import { parseProject, type RuneProject } from "./project/project";
+import { createPublicationController } from "./project/publicationController";
+import { projectManifestPath, projectRelativePath } from "./project/projectPaths";
 import { createReferenceIndex } from "./project/referenceIndex";
 import { loadProjectManifest } from "./project/projectManifest";
 import {
@@ -181,6 +174,14 @@ let citationProject: RuneProject | null = null;
 let citationLibrary: CitationLibrary = { entries: [], duplicates: [] };
 let citationLoad = 0;
 let viewWindowHost: ReturnType<typeof createViewWindowHost> | null = null;
+
+const { preflightCurrentProject, previewProject, publishProject, invalidate: invalidatePublication } =
+  createPublicationController({
+    folder: () => currentFolder,
+    files: () => workspaceFiles,
+    drafts: () => paneWorkspace.drafts(),
+    showError: (message) => errorBanner.show(message),
+  });
 
 const viewRegistry = createViewRegistry();
 viewRegistry.registerContainer({ id: "explorer", titleKey: "view.explorer", icon: "▤", order: 0 });
@@ -1071,102 +1072,6 @@ async function refreshCitationState(root: string): Promise<void> {
   void refreshReferences();
 }
 
-// 별도 창을 거치면 project 객체가 다시 생성되므로 직렬화한 설정과 root로 대조.
-let checkedProject: { root: string; source: string; inspection: ProjectInspection } | null = null;
-let preflightLoad = 0;
-
-async function preflightCurrentProject(project: RuneProject): Promise<ProjectDiagnostic[]> {
-  const root = currentFolder;
-  if (!root) throw new Error("No workspace folder");
-  const request = ++preflightLoad;
-  checkedProject = null;
-  const source = serializeProject(project);
-  const files = workspaceFiles.map((file) => ({ path: projectRelativePath(root, file.path), absolutePath: file.path }));
-  const inspection = await inspectProject(project, root, files, paneWorkspace.drafts());
-  if (request !== preflightLoad || !currentFolder || !samePath(currentFolder, root)) {
-    throw new Error("Workspace or project changed during preflight");
-  }
-  if (!hasFatalProjectDiagnostics(inspection.diagnostics)) checkedProject = { root, source, inspection };
-  return inspection.diagnostics;
-}
-
-async function projectPublication(project: RuneProject, profile: PublishingProfile, forPandoc = false): Promise<{
-  publication: ProjectPublication;
-  documents: ProjectDocument[];
-}> {
-  const checked = checkedProject;
-  checkedProject = null;
-  if (!checked || !currentFolder || !samePath(currentFolder, checked.root)
-    || checked.source !== serializeProject(project) || profile.id !== activePublishingProfile(project).id) {
-    throw new Error("Project changed after preflight");
-  }
-  const { documents, library, styledCitations } = checked.inspection;
-  const publication = await buildProjectPublication(project, documents, {
-    forPandoc,
-    workspaceRoot: checked.root,
-    theme: profile.theme,
-    pageSize: profile.pageSize,
-    margins: profile.margins,
-    pageBreakDocuments: profile.pageBreakDocuments,
-    tableOfContents: profile.tableOfContents,
-    tableOfContentsDepth: profile.tableOfContentsDepth,
-    metadata: profile.metadata,
-    citationLibrary: library,
-    styledCitations,
-  });
-  if (!currentFolder || !samePath(currentFolder, checked.root)) throw new Error("Workspace changed during publication");
-  return { publication, documents };
-}
-
-function previewPublicationHtml(publication: ProjectPublication): string {
-  return materializeProjectHtml(publication, (asset) => isTauri()
-    ? convertFileSrc(asset.sourcePath)
-    : encodeURI(`file:///${asset.sourcePath.replace(/\\/g, "/")}`));
-}
-
-async function previewProject(project: RuneProject, profile: PublishingProfile): Promise<void> {
-  try {
-    const { publication } = await projectPublication(project, profile);
-    showHtmlPreview(previewPublicationHtml(publication), tr("project.previewTitle", { title: project.title }), tr("project.close"));
-  } catch (error) {
-    console.error(error);
-    errorBanner.show(tr("project.exportError"));
-    throw error;
-  }
-}
-
-async function publishProject(project: RuneProject, profile: PublishingProfile): Promise<boolean> {
-  try {
-    const root = currentFolder;
-    if (!root) throw new Error("No workspace folder");
-    const { publication, documents } = await projectPublication(
-      project, profile, profile.format === "docx" || profile.format === "epub",
-    );
-    if (profile.format === "pdf") {
-      await printHtmlDocument(previewPublicationHtml(publication), project.title);
-      return true;
-    }
-    const outputPath = projectOutputPath(root, profile.outputDirectory, project.title, profile.format);
-    const contents = materializeProjectHtmlForOutput(publication, outputPath);
-    const assets = publication.assets.map(({ sourcePath, relativePath }) => ({ sourcePath, relativePath }));
-    const protectedPaths = documents.map((document) => document.absolutePath!);
-    const result = profile.format === "html"
-      ? await commands.publishProjectHtml(root, outputPath, contents, assets, protectedPaths)
-      : await (async () => {
-          const available = await commands.pandocAvailable();
-          if (available.status === "error") throw new Error(available.error);
-          if (!available.data) throw new Error(tr("project.pandocUnavailable"));
-          return commands.publishProjectExternal(root, outputPath, contents, assets, protectedPaths);
-        })();
-    if (result.status === "error") throw new Error(result.error);
-    return true;
-  } catch (error) {
-    console.error(error);
-    errorBanner.show(tr("project.publishError", { msg: error instanceof Error ? error.message : String(error) }));
-    return false;
-  }
-}
-
 async function refreshBacklinks(): Promise<void> {
   const folder = currentFolder;
   const path = typeof paneWorkspace === "undefined" ? null : activePane().activePath();
@@ -1287,8 +1192,7 @@ async function refreshFolderContents(dir: string, opening = false): Promise<bool
     currentFolder = dir;
     referenceIndex.invalidate();
     referencesLoad++;
-    preflightLoad++;
-    checkedProject = null;
+    invalidatePublication();
     projectMove = undefined;
     citationProject = null;
     citationLibrary = { entries: [], duplicates: [] };

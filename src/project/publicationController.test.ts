@@ -1,0 +1,85 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { activePublishingProfile, createProject, parseProject, serializeProject } from "./project";
+import { createPublicationController } from "./publicationController";
+
+const commands = vi.hoisted(() => ({
+  workspaceIndexLinkTargets: vi.fn(),
+  publishProjectHtml: vi.fn(),
+  publishProjectExternal: vi.fn(),
+  pandocAvailable: vi.fn(),
+}));
+vi.mock("../ipc/bindings", () => ({ commands }));
+
+const targets = { status: "ok", data: [] };
+beforeEach(() => {
+  vi.resetAllMocks();
+  commands.workspaceIndexLinkTargets.mockResolvedValue(targets);
+  commands.publishProjectHtml.mockResolvedValue({ status: "ok" });
+});
+
+function fixture() {
+  const project = createProject("Book", ["a.md"]);
+  const drafts = new Map<string, string | null>([["/book/a.md", "# Checked draft"]]);
+  const showError = vi.fn();
+  const controller = createPublicationController({
+    folder: () => "/book", files: () => [{ path: "/book/a.md" }], drafts: () => drafts, showError,
+  });
+  return { project, drafts, showError, ...controller };
+}
+
+describe("publication controller", () => {
+  it("uses the inspected draft and profile exactly once across detached view messages", async () => {
+    const { project, drafts, preflightCurrentProject, publishProject } = fixture();
+    expect(await preflightCurrentProject(project)).toEqual([]);
+    drafts.set("/book/a.md", "# Later draft");
+    const detached = parseProject(serializeProject(project));
+    const selection = { ...activePublishingProfile(detached), outputDirectory: "other" };
+    expect(await publishProject(detached, selection)).toBe(true);
+    expect(commands.publishProjectHtml).toHaveBeenCalledExactlyOnceWith(
+      "/book", "/book/exports/Book.html", expect.stringContaining("Checked draft"), [], ["/book/a.md"],
+    );
+    expect(commands.publishProjectHtml.mock.calls[0][2]).not.toContain("Later draft");
+    expect(await publishProject(detached, selection)).toBe(false);
+    expect(commands.publishProjectHtml).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects changed settings and conflicting drafts", async () => {
+    const { project, drafts, preflightCurrentProject, publishProject } = fixture();
+    await preflightCurrentProject(project);
+    const profile = activePublishingProfile(project);
+    profile.outputDirectory = "other";
+    expect(await publishProject(project, profile)).toBe(false);
+    drafts.set("/book/a.md", null);
+    expect(await preflightCurrentProject(project)).toMatchObject([{ kind: "conflictingDraft" }]);
+    expect(await publishProject(project, profile)).toBe(false);
+    expect(commands.publishProjectHtml).not.toHaveBeenCalled();
+  });
+
+  it("ignores late preflights without replacing a newer checked draft", async () => {
+    const { project, drafts, preflightCurrentProject, publishProject } = fixture();
+    let finish!: (value: typeof targets) => void;
+    commands.workspaceIndexLinkTargets.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const stale = preflightCurrentProject(project);
+    drafts.set("/book/a.md", "# Newer draft");
+    await preflightCurrentProject(project);
+    finish(targets);
+    await expect(stale).rejects.toThrow(/changed/);
+    expect(await publishProject(project, activePublishingProfile(project))).toBe(true);
+    expect(commands.publishProjectHtml.mock.calls[0][2]).toContain("Newer draft");
+  });
+
+  it("does not write when the workspace changes during the converter check", async () => {
+    const { project, preflightCurrentProject, publishProject, invalidate, showError } = fixture();
+    const profile = activePublishingProfile(project);
+    profile.format = "docx";
+    commands.pandocAvailable.mockImplementation(async () => {
+      invalidate();
+      return { status: "ok", data: true };
+    });
+    await preflightCurrentProject(project);
+    expect(await publishProject(project, profile)).toBe(false);
+    expect(commands.pandocAvailable).toHaveBeenCalledOnce();
+    expect(commands.publishProjectExternal).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledWith(expect.stringContaining("changed during publication"));
+  });
+});

@@ -6,7 +6,6 @@ import {
   deletePublishingProfile,
   markPublishingSuccessful,
   moveProjectFile,
-  normalizeProjectPath,
   parseProject,
   replacePublishingProfile,
   serializeProject,
@@ -19,6 +18,7 @@ import {
 } from "../project/project";
 import { loadProjectManifest, saveProjectManifest } from "../project/projectManifest";
 import { hasFatalProjectDiagnostics, type ProjectDiagnostic } from "../project/projectPreflight";
+import { projectManifestPath, projectRelativePath, workspaceRelativePath } from "../project/projectPaths";
 import { promptModal } from "./promptModal";
 
 export interface ProjectChoice {
@@ -39,30 +39,9 @@ export interface ProjectPanel {
 
 type ProfileNamePrompt = (title: string, value?: string) => Promise<string | null>;
 
-export function projectManifestPath(root: string): string {
-  const separator = root.includes("\\") ? "\\" : "/";
-  return `${root.replace(/[\\/]$/, "")}${separator}.rune-project.json`;
-}
-
-function relativePath(root: string, absolutePath: string): string {
-  const normalizedRoot = root.replace(/\\/g, "/").replace(/\/$/, "");
-  const normalizedPath = absolutePath.replace(/\\/g, "/");
-  const windowsPath = /^[A-Za-z]:\//.test(normalizedRoot);
-  const comparableRoot = windowsPath ? normalizedRoot.toLowerCase() : normalizedRoot;
-  const comparablePath = windowsPath ? normalizedPath.toLowerCase() : normalizedPath;
-  const prefix = `${comparableRoot}/`;
-  if (!comparablePath.startsWith(prefix)) throw new Error(`Project file is outside workspace: ${absolutePath}`);
-  const relative = normalizedPath.slice(normalizedRoot.length + 1);
-  return relative;
-}
-
-export function projectRelativePath(root: string, absolutePath: string): string {
-  return normalizeProjectPath(relativePath(root, absolutePath));
-}
-
 function movePaths(project: RuneProject, root: string, move: ProjectMove): RuneProject {
-  const from = relativePath(root, move.source);
-  const to = relativePath(root, move.destination);
+  const from = workspaceRelativePath(root, move.source);
+  const to = workspaceRelativePath(root, move.destination);
   const remap = (path: string) => path === from || path.startsWith(from + "/") ? to + path.slice(from.length) : path;
   return {
     ...project,

@@ -8,7 +8,8 @@ const readFile = vi.hoisted(() => vi.fn());
 const writeFileIfUnchanged = vi.hoisted(() => vi.fn());
 vi.mock("../ipc/bindings", () => ({ commands: { pathExists, readFile, writeFileIfUnchanged } }));
 
-import { buildProjectChoices, mountProjectPanel, projectManifestPath, projectRelativePath } from "./projectPanel";
+import { buildProjectChoices, mountProjectPanel } from "./projectPanel";
+import { projectManifestPath, projectRelativePath } from "../project/projectPaths";
 
 type Listener = () => void;
 
@@ -92,6 +93,7 @@ describe("Project View data", () => {
     expect(projectManifestPath("/notes/")).toBe("/notes/.rune-project.json");
     expect(projectRelativePath("C:\\notes", "C:\\notes\\chapters\\one.md")).toBe("chapters/one.md");
     expect(projectRelativePath("/notes", "/notes/intro.md")).toBe("intro.md");
+    expect(projectRelativePath("//Share/Book", "//share/book/Chapter.md")).toBe("Chapter.md");
     expect(() => projectRelativePath("/notes", "/other/secret.md")).toThrow();
   });
 
