@@ -64,9 +64,9 @@ jobs:
           touch "$XAUTHORITY"
           chmod 600 "$XAUTHORITY"
           xauth add "$DISPLAY" . "$(mcookie)"
-          sudo -n /usr/lib/xorg/Xorg "$DISPLAY" -noreset -nolisten tcp -auth "$XAUTHORITY" \
-            -config "$PWD/tools/linux-desktop.conf" -logfile "$RUNNER_TEMP/Xorg.log" >"$RUNNER_TEMP/xorg.out" 2>&1 &
-          for i in {1..40}; do xdpyinfo >/dev/null 2>&1 && break; sleep 0.25; done
+          (sudo -n /usr/lib/xorg/Xorg "$DISPLAY" -noreset -nolisten tcp -auth "$XAUTHORITY" \
+            -config "$PWD/tools/linux-desktop.conf" -logfile "$RUNNER_TEMP/Xorg.log") >"$RUNNER_TEMP/xorg.out" 2>&1 &
+          for _ in {1..40}; do xdpyinfo >/dev/null 2>&1 && break; sleep 0.25; done
           xdpyinfo | grep 'dimensions:' || { cat "$RUNNER_TEMP/xorg.out" "$RUNNER_TEMP/Xorg.log"; exit 1; }
           mkdir "$RUNNER_TEMP/rune-small"
           sudo -n mount -t tmpfs -o size=2M,mode=0700,uid="$(id -u)",noexec,nodev,nosuid tmpfs "$RUNNER_TEMP/rune-small"

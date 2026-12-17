@@ -7,7 +7,7 @@ export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE GDK_BACKEND=x11
 xfwm4 --compositor=off >"$state/xfwm.log" 2>&1 &
 wm=$!
 trap 'kill "$wm" 2>/dev/null || true; wait "$wm" 2>/dev/null || true' EXIT
-for i in {1..40}; do
+for _ in {1..40}; do
   if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'; then break; fi
   sleep .2
 done
@@ -19,7 +19,7 @@ case "$1" in
     gsettings set org.freedesktop.ibus.engine.hangul initial-input-mode 'hangul'
     gsettings set org.freedesktop.ibus.engine.hangul disable-latin-mode true
     ibus-daemon -drx
-    for i in {1..30}; do ibus list-engine 2>/dev/null | grep -i hangul && break; sleep .3; done
+    for _ in {1..30}; do ibus list-engine 2>/dev/null | grep -i hangul && break; sleep .3; done
     ibus engine hangul
     node e2e/run-desktop.mjs ime ;;
   docking) npm run test:e2e:workbench:linux ;;

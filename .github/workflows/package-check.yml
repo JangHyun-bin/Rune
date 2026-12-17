@@ -12,6 +12,8 @@ on:
       - "tools/verify-production.mjs"
       - "tools/verify-*-package*.sh"
       - "tools/verify-windows-packages.ps1"
+      - "tools/verify-rpm-install.sh"
+      - "tools/verify-updater.mjs"
 
 permissions:
   contents: read
@@ -72,3 +74,6 @@ jobs:
       - name: Launch AppImage, extracted RPM executable and installed DEB
         if: runner.os == 'Linux'
         run: bash tools/verify-linux-packages.sh
+      - name: Install and launch the RPM under Fedora
+        if: runner.os == 'Linux'
+        run: bash tools/verify-rpm-install.sh

@@ -372,6 +372,9 @@ jobs:
       - name: Verify Linux packages and launch
         if: matrix.os == 'linux'
         run: bash tools/verify-linux-packages.sh
+      - name: Install and launch the RPM under Fedora
+        if: runner.os == 'Linux'
+        run: bash tools/verify-rpm-install.sh
 
   verify-release-assets:
     needs: build

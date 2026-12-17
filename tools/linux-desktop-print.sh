@@ -10,7 +10,7 @@ xdotool windowactivate --sync "$window"
 sleep 1
 echo "Activating Print in the native GTK dialog"
 xdotool key --clearmodifiers alt+p
-for i in {1..80}; do
+for _ in {1..80}; do
   for file in "$RUNE_PRINT_DIR"/*.pdf "$HOME"/output.pdf "$HOME"/Documents/output.pdf; do
     if [[ -s "$file" ]] && pdfinfo "$file" >/dev/null 2>&1; then
       pdfinfo "$file" | grep -E 'Creator|Producer|Pages|Page size'
