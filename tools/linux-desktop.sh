@@ -28,6 +28,7 @@ case "$1" in
     mkdir -p "$XDG_CONFIG_HOME/gtk-3.0" "$RUNE_PRINT_DIR"
     printf '[Settings]\ngtk-print-backends=file\n' > "$XDG_CONFIG_HOME/gtk-3.0/settings.ini"
     printf 'XDG_DOCUMENTS_DIR="%s"\n' "$RUNE_PRINT_DIR" > "$XDG_CONFIG_HOME/user-dirs.dirs"
-    npm run test:e2e:publication ;;
+    gsettings set org.gnome.desktop.interface toolkit-accessibility true
+    NO_AT_BRIDGE=0 npm run test:e2e:publication ;;
   *) exit 64 ;;
 esac

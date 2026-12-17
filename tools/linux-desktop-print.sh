@@ -8,8 +8,8 @@ window=$(timeout 20s xdotool search --sync --onlyvisible --name '^Print$' | head
 }
 xdotool windowactivate --sync "$window"
 sleep 1
-echo "Activating Print in the native GTK dialog"
-xdotool key --clearmodifiers alt+p
+trap 'xdotool key Escape 2>/dev/null || true' ERR
+timeout 12s /usr/bin/python3 tools/linux-desktop-printer.py
 for _ in {1..80}; do
   for file in "$RUNE_PRINT_DIR"/*.pdf "$HOME"/output.pdf "$HOME"/Documents/output.pdf; do
     if [[ -s "$file" ]] && pdfinfo "$file" >/dev/null 2>&1; then
@@ -22,5 +22,7 @@ for _ in {1..80}; do
   sleep .25
 done
 echo "Missing printed PDF"
+find "$HOME" "$PWD" -name '*.pdf' -mmin -3 -print | head -20
+xdotool key Escape
 xwininfo -root -tree | head -60
 exit 1
