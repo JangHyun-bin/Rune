@@ -4,8 +4,8 @@ set -euo pipefail
 target="$1"
 mode="$2"
 case "$target" in
-  aarch64-apple-darwin) arch=arm64 ;;
-  x86_64-apple-darwin) arch=x86_64 ;;
+  aarch64-apple-darwin) arch=arm64; suffix=aarch64 ;;
+  x86_64-apple-darwin) arch=x86_64; suffix=x64 ;;
   *) exit 1 ;;
 esac
 case "$mode" in
@@ -14,9 +14,8 @@ case "$mode" in
   *) exit 1 ;;
 esac
 
-bundle_dir="src-tauri/target/$target/release/bundle"
-dmg="$(find "$bundle_dir/dmg" -maxdepth 1 -name '*.dmg' -print -quit)"
-test -n "$dmg"
+version="$(node -p 'require("./package.json").version')"
+dmg="src-tauri/target/$target/release/bundle/dmg/Rune_${version}_$suffix.dmg"
 hdiutil verify "$dmg"
 mount_point="$(mktemp -d "$RUNNER_TEMP/rune-mount.XXXXXXXX")"
 hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_point"
@@ -28,9 +27,12 @@ hdiutil detach "$mount_point"
 trap - EXIT
 
 binary="$installed_app/Contents/MacOS/rune"
-lipo -verify_arch "$arch" "$binary"
-version="$(node -p 'require("./package.json").version')"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed_app/Contents/Info.plist")" = "$version"
+lipo "$binary" -verify_arch "$arch"
+actual="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed_app/Contents/Info.plist")"
+if [[ "$actual" != "$version" ]]; then
+  echo "Expected Rune $version in the DMG, found $actual" >&2
+  exit 1
+fi
 codesign --verify --deep --strict --verbose=2 "$installed_app"
 if [[ "$mode" == --notarized ]]; then
   xcrun stapler validate "$installed_app"

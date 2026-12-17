@@ -2,19 +2,15 @@
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == "true" && -n "$RUNNER_TEMP" ]] || exit 1
 
-bundle_dir="src-tauri/target/release/bundle"
-deb="$(find "$bundle_dir/deb" -maxdepth 1 -name '*.deb' -print -quit)"
-rpm_file="$(find "$bundle_dir/rpm" -maxdepth 1 -name '*.rpm' -print -quit)"
-appimage="$(find "$bundle_dir/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
-test -n "$deb"
-test -n "$rpm_file"
-test -n "$appimage"
-
 version="$(node -p 'require("./package.json").version')"
+bundle_dir="src-tauri/target/release/bundle"
+deb="$bundle_dir/deb/Rune_${version}_amd64.deb"
+rpm_file="$bundle_dir/rpm/Rune-${version}-1.x86_64.rpm"
+appimage="$bundle_dir/appimage/Rune_${version}_amd64.AppImage"
 dpkg-deb --info "$deb" >/dev/null
 test "$(dpkg-deb -f "$deb" Version)" = "$version"
 rpm -qpl "$rpm_file" | grep -E '/bin/rune$'
-rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}\n' "$rpm_file"
+test "$(rpm -qp --queryformat '%{VERSION} %{ARCH}' "$rpm_file")" = "$version x86_64"
 
 check_launch() {
   local status=0 log="$RUNNER_TEMP/rune-$1.log"
@@ -29,5 +25,8 @@ check_launch() {
 
 chmod +x "$appimage"
 check_launch appimage env APPIMAGE_EXTRACT_AND_RUN=1 "$appimage"
+rpm_root="$(mktemp -d "$RUNNER_TEMP/rune-rpm.XXXXXXXX")"
+rpm2cpio "$rpm_file" | (cd "$rpm_root" && cpio -idm --no-absolute-filenames)
+check_launch rpm "$rpm_root/usr/bin/rune"
 sudo dpkg -i "$deb"
 check_launch deb rune

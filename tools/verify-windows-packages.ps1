@@ -4,9 +4,9 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) {
 }
 
 $bundle = "src-tauri\target\release\bundle"
-$nsis = Get-ChildItem -LiteralPath "$bundle\nsis" -Filter "*-setup.exe" | Select-Object -First 1
-$msi = Get-ChildItem -LiteralPath "$bundle\msi" -Filter "*.msi" | Select-Object -First 1
-if (!$nsis -or !$msi) { throw "Missing Windows NSIS or MSI package." }
+$version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+$nsis = Get-Item -LiteralPath "$bundle\nsis\Rune_${version}_x64-setup.exe"
+$msi = Get-Item -LiteralPath "$bundle\msi\Rune_${version}_x64_en-US.msi"
 
 $roots = @("$env:LOCALAPPDATA\Rune", "$env:ProgramFiles\Rune")
 function Get-InstalledRune {
