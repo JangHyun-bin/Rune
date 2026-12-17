@@ -29,7 +29,8 @@ export async function withEditorFixture(run) {
   writeFileSync(settings, JSON.stringify({
     locale: "en", editorMode: "source", lastFolder: folder, openTabs: [source],
   }));
-  const launch = async (spec, phase) => {
+  const launch = async (spec, phase, app = binary) => {
+    if (!existsSync(app)) throw new Error("Missing fixture binary: " + app);
     const config = linux ? "wdio.linux.conf.mjs" : "wdio.editor.conf.mjs";
     const child = spawnSync(process.execPath, [
       join(root, "node_modules", "@wdio", "cli", "bin", "wdio.js"),
@@ -39,7 +40,7 @@ export async function withEditorFixture(run) {
       env: {
         ...process.env, RUNE_WDIO_STATE_DIR: state, RUNE_WDIO_SETTINGS_PATH: settings,
         RUNE_WDIO_HOT_EXIT_PATH: recovery, RUNE_EDITOR_PHASE: phase,
-        RUNE_WDIO_BINARY: binary, RUNE_WDIO_PORT: String(await driverPort()),
+        RUNE_WDIO_BINARY: app, RUNE_WDIO_PORT: String(await driverPort()),
       },
     });
     if (child.error || child.status !== 0) throw child.error ?? new Error("Editor run failed during " + phase);

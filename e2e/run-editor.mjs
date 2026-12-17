@@ -44,3 +44,23 @@ await withEditorFixture(async ({ settings, state, launch }) => {
   assert.deepEqual(readFileSync(join(state, copies[0])), original);
   assert.equal(readFileSync(settings, "utf8"), '{"theme":"dark","changedExternally":true}');
 });
+
+if (process.env.RUNE_LEGACY_BINARY) {
+  await withEditorFixture(async ({ folder, settings, source, recovery, launch }) => {
+    const other = join(folder, "한글.md");
+    writeFileSync(source, "# Original\r\n");
+    writeFileSync(other, "Before upgrade");
+    writeFileSync(settings, JSON.stringify({
+      theme: "light", locale: "en", editorMode: "source", lastFolder: folder, openTabs: [source, other],
+    }));
+    await launch("upgrade.smoke.mjs", "legacy", process.env.RUNE_LEGACY_BINARY);
+    const snapshot = JSON.parse(readFileSync(recovery, "utf8"));
+    assert.equal(snapshot.version, 1);
+    writeFileSync(other, "External revision");
+    await launch("upgrade.smoke.mjs", "upgrade");
+    assert.equal(readFileSync(source, "utf8"), "# Original\r\n");
+    assert.equal(readFileSync(other, "utf8"), "External revision");
+    assert.deepEqual(JSON.parse(readFileSync(recovery, "utf8")).panes, snapshot.panes);
+    await launch("upgrade.smoke.mjs", "reopen");
+  });
+}

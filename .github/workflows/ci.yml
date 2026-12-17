@@ -122,6 +122,28 @@ jobs:
 
       - run: npm ci
 
+      - name: Fetch the published 1.0.3 source for upgrade tests
+        uses: actions/checkout@v4
+        with:
+          ref: c689a37aad11d6d3ccb588cfdfb981a3a3e10a72
+          path: tools/.out/legacy
+          persist-credentials: false
+
+      - name: Build the old editor with its own lockfiles
+        working-directory: tools/.out/legacy
+        shell: bash
+        env:
+          VITE_WDIO: "1"
+        run: |
+          test "$(node -p 'require("./package.json").version')" = "1.0.3"
+          npm ci
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/src-tauri/target"
+          npm run tauri -- build --debug --no-bundle --features webdriver --config src-tauri/tauri.smoke.conf.json -- --locked
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
+          cp "$CARGO_TARGET_DIR/debug/rune$suffix" "$RUNNER_TEMP/rune-1.0.3$suffix"
+          echo "RUNE_LEGACY_BINARY=$RUNNER_TEMP/rune-1.0.3$suffix" >> "$GITHUB_ENV"
+
       - name: Build native Workbench smoke app
         env:
           VITE_WDIO: "1"
