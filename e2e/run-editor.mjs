@@ -35,8 +35,10 @@ await withEditorFixture(async ({ folder, source, settings, launch }) => {
   await launch("workspace.smoke.mjs", "external-files");
 });
 
-await withEditorFixture(async ({ settings, state, launch }) => {
-  const original = Buffer.from([0xff, 0xfe, 0x31]);
+for (const original of [
+  Buffer.from([0xff, 0xfe, 0x31]),
+  Buffer.from('{ "locale": "en", "theme": "light", "viewWindowLayout": { "version": 99 }, "workbenchLayout": { "version": 7 } }\n'),
+]) await withEditorFixture(async ({ settings, state, launch }) => {
   writeFileSync(settings, original);
   await launch("settings.smoke.mjs", "settings");
   const copies = readdirSync(state).filter((name) => name.startsWith("settings-unrecognized-"));

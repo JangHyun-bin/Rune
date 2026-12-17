@@ -1352,7 +1352,7 @@ async function restore(): Promise<void> {
   layoutModeControl?.relabel();
   void commands.setMenuLabels(menuLabels()).then((r) => { if (r.status === "error") console.warn(r.error); });
 
-  settingsSession.start(res);
+  await settingsSession.start(res);
   if (s.lastFolder) { await loadFolder(s.lastFolder).catch(() => {}); }
   session.beginRestore();
   await paneWorkspace.restore(normalizePaneWorkspaceSnapshot(s.paneLayout, s.openTabs ?? []));

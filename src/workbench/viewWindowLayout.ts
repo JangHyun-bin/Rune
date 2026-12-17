@@ -200,15 +200,14 @@ function normalizeVersion1Window(
   };
 }
 
-export function normalizeViewWindowLayout(value: unknown, workbench: WorkbenchLayoutSnapshot): ViewWindowLayoutSnapshot {
+function parseViewWindowLayout(value: unknown, workbench: WorkbenchLayoutSnapshot): ViewWindowLayoutSnapshot | null {
   const root = record(value);
-  const empty = (): ViewWindowLayoutSnapshot => ({ ...EMPTY_VIEW_WINDOW_LAYOUT, windows: [] });
   if (!root || (root.version !== 1 && root.version !== 2)
-    || (root.sessionState !== "clean" && root.sessionState !== "running") || !Array.isArray(root.windows)) return empty();
+    || (root.sessionState !== "clean" && root.sessionState !== "running") || !Array.isArray(root.windows)) return null;
   const validRootKeys = root.version === 2
     ? ["version", "sessionState", "windows", ...(Object.prototype.hasOwnProperty.call(root, "transaction") ? ["transaction"] : [])]
     : ["version", "sessionState", "windows"];
-  if (!only(root, validRootKeys)) return empty();
+  if (!only(root, validRootKeys)) return null;
   const invalidGroups = duplicateViewGroups(workbench);
   const windows: PersistedViewWindow[] = [];
   const ownedGroups = new Set<string>();
@@ -225,6 +224,16 @@ export function normalizeViewWindowLayout(value: unknown, workbench: WorkbenchLa
     windows.push(normalized);
   }
   return { version: 2, sessionState: root.sessionState, windows };
+}
+
+export function isMigratableViewWindowLayout(value: unknown, workbench: WorkbenchLayoutSnapshot): boolean {
+  const parsed = parseViewWindowLayout(value, workbench);
+  const windows = record(value)?.windows;
+  return parsed !== null && Array.isArray(windows) && parsed.windows.length === windows.length;
+}
+
+export function normalizeViewWindowLayout(value: unknown, workbench: WorkbenchLayoutSnapshot): ViewWindowLayoutSnapshot {
+  return parseViewWindowLayout(value, workbench) ?? { ...EMPTY_VIEW_WINDOW_LAYOUT, windows: [] };
 }
 
 export function recoverWindowBounds(saved: Pick<PersistedViewWindow, "bounds" | "monitor">, monitors: AvailableMonitor[], primaryName: string | null): WindowBounds {

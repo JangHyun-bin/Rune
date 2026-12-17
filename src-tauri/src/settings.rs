@@ -99,11 +99,7 @@ pub fn load(path: &Path) -> Result<StoredSettings, String> {
                 .is_none_or(|pane| pane.version != 1)
     });
     let preserved_path = if incomplete {
-        Some(session_file::preserve(
-            path,
-            &record.revision,
-            "settings-unrecognized-",
-        )?)
+        Some(preserve(path, &record.revision)?)
     } else {
         None
     };
@@ -112,6 +108,10 @@ pub fn load(path: &Path) -> Result<StoredSettings, String> {
         settings: parsed.unwrap_or_default(),
         preserved_path,
     })
+}
+
+pub fn preserve(path: &Path, revision: &str) -> Result<String, String> {
+    session_file::preserve(path, revision, "settings-unrecognized-")
 }
 
 pub fn save(

@@ -198,6 +198,7 @@ pub fn run() {
             commands::save_asset,
             commands::list_dir,
             commands::load_settings,
+            commands::preserve_settings,
             commands::save_settings,
             commands::load_hot_exit,
             commands::preserve_hot_exit,

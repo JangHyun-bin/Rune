@@ -157,6 +157,12 @@ pub async fn load_settings(app: AppHandle) -> Result<crate::settings::StoredSett
 }
 
 #[tauri::command]
+pub async fn preserve_settings(app: AppHandle, revision: String) -> Result<String, String> {
+    let path = settings_path(&app)?;
+    run_blocking(move || crate::settings::preserve(&path, &revision)).await
+}
+
+#[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
     settings: crate::settings::Settings,

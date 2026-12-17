@@ -70,6 +70,7 @@ export const commands = {
     call<string>("save_asset", { docPath, bytes, ext }),
   listDir: (path: string) => call<FileNode[]>("list_dir", { path }),
   loadSettings: () => call<StoredSettings>("load_settings", {}),
+  preserveSettings: (revision: string) => call<string>("preserve_settings", { revision }),
   saveSettings: (settings: Settings, revision: string | null) =>
     call<string | null>("save_settings", { settings, revision }),
   loadHotExit: () => call<StoredRecovery | null>("load_hot_exit", {}),
