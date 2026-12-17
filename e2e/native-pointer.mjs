@@ -15,6 +15,16 @@ const checkedSpawn = (command, args) => {
   return result;
 };
 
+export const captureDocking = async (step) => {
+  if (process.env.RUNE_CAPTURE_DOCKING !== "1") return;
+  if (process.env.GITHUB_ACTIONS !== "true" || process.env.DISPLAY !== ":91" || !process.env.RUNNER_TEMP
+      || process.env.RUNE_EMBEDDED_DESKTOP !== "1" || process.platform !== "linux") {
+    throw Error("Docking capture requires the private Linux QA desktop");
+  }
+  await browser.pause(250);
+  checkedSpawn("scrot", [process.env.RUNNER_TEMP + "/rune-docking-" + step + ".png"]);
+};
+
 export const nativePointerDrag = (start, end, scaleFactor = 1, options = {}) => {
   const delta = { x: end.x - start.x, y: end.y - start.y };
   if (process.platform === "win32") {

@@ -1,3 +1,5 @@
+import { captureDocking } from "./native-pointer.mjs";
+
 const waitForWindowCount = async (count) => {
   await browser.waitUntil(async () => (await browser.getWindowHandles()).length === count, {
     timeout: 15_000,
@@ -19,5 +21,6 @@ describe("native Workbench layout recovery smoke", () => {
     expect(group.viewIds).toEqual(["search", "outline"]);
     await $('.panel-tab[data-view-id="outline"]').waitForDisplayed();
     expect(await $('.cm-content[contenteditable="true"]').getText()).toContain("RC dirty buffer sentinel");
+    await captureDocking("4-restarted");
   });
 });

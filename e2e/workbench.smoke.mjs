@@ -1,3 +1,5 @@
+import { captureDocking, nativePointerDrag } from "./native-pointer.mjs";
+
 const waitForWindowCount = async (count) => {
   await browser.waitUntil(async () => (await browser.getWindowHandles()).length === count, {
     timeout: 15_000,
@@ -107,6 +109,7 @@ describe("native Workbench release smoke", () => {
     expect(detachedHandle).toBeTruthy();
     await browser.switchToWindow(detachedHandle);
     await $(".detached-view-redock").waitForDisplayed();
+    await captureDocking("1-tearoff");
 
     if (singleSessionDocking) {
       await $('html[data-wdio-docking-release-gate-ready="true"]').waitForExist();
@@ -161,4 +164,3 @@ describe("native Workbench release smoke", () => {
     await $('html[data-wdio-shutdown-saved="true"]').waitForExist();
   });
 });
-import { nativePointerDrag } from "./native-pointer.mjs";

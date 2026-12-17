@@ -1,4 +1,4 @@
-import { nativePointerDrag } from "./native-pointer.mjs";
+import { captureDocking, nativePointerDrag } from "./native-pointer.mjs";
 
 const waitForWindowCount = async (count) => {
   await browser.waitUntil(async () => (await browser.getWindowHandles()).length === count, {
@@ -66,6 +66,7 @@ describe("real cross-window docking release gate", () => {
     await $('html[data-wdio-docking-release-gate-ready="true"]').waitForExist();
     const source = await physicalPoint('.detached-view-tabs [data-view-id="outline"]');
     console.log(`CROSS_WINDOW_POINTER ${JSON.stringify({ source, target })}`);
+    await captureDocking("2-restored");
     nativePointerDrag(source.point, target.point, source.metrics.scaleFactor);
 
     await browser.pause(1_000);
@@ -85,6 +86,7 @@ describe("real cross-window docking release gate", () => {
     expect(group.viewIds).toEqual(["search", "outline"]);
     expect(await $('.cm-content[contenteditable="true"]').getText()).toBe(dirty);
     expect((await browser.getWindowHandles()).length).toBe(1);
+    await captureDocking("3-redocked");
     await browser.execute(() => window.dispatchEvent(new Event("rune:wdio-save-shutdown-layout")));
     await $('html[data-wdio-shutdown-saved="true"]').waitForExist();
   });

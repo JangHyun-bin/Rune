@@ -48,7 +48,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev \
             librsvg2-dev patchelf build-essential webkit2gtk-driver dbus-x11 xserver-xorg-core \
-            xserver-xorg-video-dummy x11-utils x11-xserver-utils xauth xdotool xfwm4 xfce4-settings \
+            xserver-xorg-video-dummy x11-utils x11-xserver-utils xauth xdotool scrot xfwm4 xfce4-settings \
             ibus ibus-gtk3 ibus-hangul fonts-noto-cjk poppler-utils python3-gi gir1.2-atspi-2.0 at-spi2-core
           cargo install tauri-driver --locked
       - name: Build the isolated app
@@ -79,7 +79,17 @@ jobs:
         run: dbus-run-session -- bash tools/linux-desktop.sh ime
       - name: Tear off Outline, dock in Panel and restart
         if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
+        env:
+          RUNE_CAPTURE_DOCKING: "1"
         run: dbus-run-session -- bash tools/linux-desktop.sh docking
+      - name: Keep the synthetic desktop for visual docking review
+        if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-docking
+          path: ${{ runner.temp }}/rune-docking-*.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Exercise real checkout and mass replacement
         if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
         run: dbus-run-session -- bash tools/linux-desktop.sh checkout
