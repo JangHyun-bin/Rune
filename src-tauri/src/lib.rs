@@ -118,7 +118,9 @@ pub fn run() {
         }));
     }
 
-    #[cfg(all(feature = "webdriver", not(target_os = "linux")))]
+    #[cfg(feature = "webdriver")]
+    if !cfg!(target_os = "linux")
+        || std::env::var("RUNE_EMBEDDED_DESKTOP").as_deref() == Ok("1")
     {
         builder = builder
             .plugin(tauri_plugin_wdio::init())

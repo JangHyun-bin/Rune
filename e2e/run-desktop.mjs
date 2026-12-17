@@ -41,6 +41,16 @@ if (suite === "storage") {
     await launch("ime.smoke.mjs", suite);
     assert.equal(readFileSync(second, "utf8"), "second");
   });
+} else if (suite === "docking") {
+  await withEditorFixture(async ({ settings, recovery, launch }) => {
+    writeFileSync(settings, JSON.stringify({ locale: "en" }));
+    await launch("workbench.smoke.mjs", "tearoff");
+    assert.equal(JSON.parse(readFileSync(settings, "utf8")).viewWindowLayout.windows.length, 1);
+    await launch("workbench.docking.smoke.mjs", "redock");
+    assert.equal(JSON.parse(readFileSync(settings, "utf8")).viewWindowLayout.windows.length, 0);
+    assert.match(readFileSync(recovery, "utf8"), /RC dirty buffer sentinel/);
+    await launch("workbench.restore.smoke.mjs", "restart");
+  });
 } else if (suite === "checkout") {
   await withEditorFixture(async ({ source, launch }) => {
     writeFileSync(source, "# Original");

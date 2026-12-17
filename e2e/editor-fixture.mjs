@@ -31,7 +31,7 @@ export async function withEditorFixture(run) {
   }));
   const launch = async (spec, phase, app = binary) => {
     if (!existsSync(app)) throw new Error("Missing fixture binary: " + app);
-    const config = linux ? "wdio.linux.conf.mjs" : "wdio.editor.conf.mjs";
+    const config = linux && process.env.RUNE_EMBEDDED_DESKTOP !== "1" ? "wdio.linux.conf.mjs" : "wdio.editor.conf.mjs";
     const child = spawnSync(process.execPath, [
       join(root, "node_modules", "@wdio", "cli", "bin", "wdio.js"),
       "run", config, "--spec", join(root, "e2e", spec),

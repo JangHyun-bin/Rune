@@ -6,7 +6,7 @@ const waitForWindowCount = async (count) => {
   return browser.getWindowHandles();
 };
 
-const singleSessionDocking = process.platform === "linux";
+const singleSessionDocking = process.platform === "linux" && process.env.RUNE_EMBEDDED_DESKTOP !== "1";
 
 const mainHandle = async () => {
   for (const handle of await browser.getWindowHandles()) {

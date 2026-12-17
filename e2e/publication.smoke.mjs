@@ -16,7 +16,16 @@ describe("publication golden fixture", () => {
     });
     if (format === "pdf") {
       // The GTK modal blocks WebKit commands until the native dialog closes.
-      execFileSync("bash", ["tools/linux-desktop-print.sh"], { stdio: "inherit", timeout: 50_000 });
+      try {
+        execFileSync("bash", ["tools/linux-desktop-print.sh"], { stdio: "inherit", timeout: 50_000 });
+      } catch (error) {
+        console.log("Printing state", await browser.execute(() => ({
+          error: document.querySelector(".error-banner:not(.hidden)")?.textContent,
+          panel: document.querySelector(".project-actions")?.parentElement?.innerText?.slice(-700),
+          frames: Array.from(document.querySelectorAll("iframe"), frame => [frame.title, frame.contentDocument.readyState]),
+        })));
+        throw error;
+      }
       return;
     }
     await browser.waitUntil(async () => {

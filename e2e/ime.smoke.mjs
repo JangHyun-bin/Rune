@@ -32,12 +32,13 @@ describe("IBus Hangul input", () => {
     key("space");
     await browser.waitUntil(async () => await text() === "한글 ", { timeoutMsg: "No Hangul commit" });
     const events = await browser.execute(() => window.imeEvents);
-    expect(events.some(([type]) => type === "compositionstart")).toBe(true);
-    expect(events.some(([type]) => type === "compositionend")).toBe(true);
+    // IBus may keep preedit inside GTK. Verify the trusted WebKit commits and
+    // their exact text, whether or not GTK also delivers compositionstart.
+    expect(events.filter(([type]) => type === "compositionend").map(([, value]) => value)).toEqual(["한", "글"]);
     await browser.waitUntil(() => readFileSync(path, "utf8") === "한글 ");
     key("g", "k", "s");
     await browser.pause(1000);
-    console.log("IBus during composition", await text(), readFileSync(path, "utf8"));
+    expect(readFileSync(path, "utf8")).toBe("한글 ");
     key("ctrl+Tab");
     await browser.waitUntil(async () => await text() === "second", { timeoutMsg: "Unable to change tab while composing" });
     key("ctrl+Tab");
@@ -48,6 +49,8 @@ describe("IBus Hangul input", () => {
     key("ctrl+y");
     await browser.waitUntil(async () => await text() === "한글 한" && readFileSync(path, "utf8") === "한글 한",
       { timeoutMsg: "Redo or autosave changed the composed text" });
-    console.log("Verified native Hangul composition and autosave", await browser.execute(() => window.imeEvents));
+    const commits = await browser.execute(() => window.imeEvents.filter(([type]) => type === "compositionend").map(([, value]) => value));
+    expect(commits).toEqual(["한", "글", "한"]);
+    console.log("Verified native Hangul composition and autosave", commits);
   });
 });
