@@ -17,7 +17,7 @@ import {
 } from "./workspace/workspaceChanges";
 import { createWorkspaceIndexController } from "./workspace/workspaceIndexController";
 import { commands, type FileNode, type Settings, type PathChangePlan } from "./ipc/bindings";
-import { confirm as confirmDialog, open, save } from "@tauri-apps/plugin-dialog";
+import { confirm as confirmDialog, open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -26,7 +26,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import { Prec } from "@codemirror/state";
 import { mountChrome } from "./chrome/chrome";
 import { mountFileTree, type FileTree } from "./workspace/fileTree";
-import { parentDir, pathKey, samePath } from "./workspace/paths";
+import { baseName, parentDir, pathKey, samePath } from "./workspace/paths";
 import { listen, type Event } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -39,7 +39,7 @@ import {
   workspaceHeadingPaletteItems,
   type PaletteItem,
 } from "./workspace/commandPalette";
-import { exportHtml, exportPdf } from "./export/exportDoc";
+import { createDocumentActions } from "./workspace/documentActions";
 import { mountSearchPanel } from "./workspace/searchPanel";
 import { mountFindReplacePanel, type FindReplacePanel } from "./workspace/findReplacePanel";
 import { mountSettingsPanel } from "./workspace/settingsPanel";
@@ -170,6 +170,19 @@ let citationProject: RuneProject | null = null;
 let citationLibrary: CitationLibrary = { entries: [], duplicates: [] };
 let citationLoad = 0;
 let viewWindowHost: ReturnType<typeof createViewWindowHost> | null = null;
+
+const {
+  openPath, openDroppedPathInPane, splitDroppedPathInPane, openFile, doSave, doSaveAs, exportActive,
+  newDoc, requestClose, closeOthers, revealActive,
+} = createDocumentActions({
+  panes: () => paneWorkspace,
+  folder: () => currentFolder,
+  loadFolder,
+  refresh: syncActiveUI,
+  scheduleSettings: scheduleSaveSettings,
+  showError: (message) => errorBanner.show(message),
+});
+const nativeFileOpenQueue = createNativeFileOpenQueue(openPath);
 
 const workspaceIndex = createWorkspaceIndexController({
   commands,
@@ -860,25 +873,6 @@ if (import.meta.env.VITE_WDIO === "1") {
   });
 }
 
-function baseName(p: string): string { const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")); return i >= 0 ? p.slice(i + 1) : p; }
-function exportTitle(): string {
-  const path = activePane().activePath();
-  return path ? baseName(path).replace(/\.(md|markdown)$/i, "") : "untitled";
-}
-async function exportActive(format: "html" | "pdf"): Promise<void> {
-  const pane = activePane();
-  const path = pane.activePath();
-  try {
-    if (format === "html") await exportHtml(pane.activeText(), exportTitle(), path, currentFolder);
-    else await exportPdf(pane.activeText(), exportTitle(), path);
-  } catch (error) {
-    errorBanner.show(tr("project.publishError", { msg: error instanceof Error ? error.message : String(error) }));
-  }
-}
-function revealActive(): void {
-  const path = activePane().activePath();
-  if (path) void revealItemInDir(path);
-}
 function extraExts(getDocPath: () => string | null) {
   return [
     EditorView.updateListener.of((u) => {
@@ -1067,52 +1061,6 @@ async function refreshBacklinks(): Promise<void> {
   backlinksPanel?.render(backlinksState);
   broadcastViewWindowContext();
 }
-async function openPath(path: string): Promise<boolean> {
-  const opened = await paneWorkspace.openPathInActivePane(path);
-  if (!opened) return false;
-  // Opened a loose file with no workspace open; load its folder into the tree.
-  // `await` is deliberate: currentFolder must be set before scheduleSaveSettings() captures lastFolder.
-  if (!currentFolder) { const dir = parentDir(path); if (dir) await loadFolder(dir).catch(() => {}); }
-  scheduleSaveSettings();
-  syncActiveUI();
-  return true;
-}
-const nativeFileOpenQueue = createNativeFileOpenQueue(openPath);
-async function loadDroppedFileFolder(path: string): Promise<void> {
-  if (currentFolder) return;
-  const dir = parentDir(path);
-  if (dir) await loadFolder(dir).catch(() => {});
-}
-async function openDroppedPathInPane(paneId: string, path: string): Promise<boolean> {
-  const opened = await paneWorkspace.openPathInPane(paneId, path);
-  if (!opened) return false;
-  await loadDroppedFileFolder(path);
-  scheduleSaveSettings();
-  syncActiveUI();
-  return true;
-}
-async function splitDroppedPathInPane(
-  paneId: string,
-  path: string,
-  direction: "row" | "column",
-  side: "before" | "after",
-): Promise<boolean> {
-  const createdPaneId = await paneWorkspace.splitPaneAndOpen(paneId, path, direction, side);
-  if (!createdPaneId) return false;
-  await loadDroppedFileFolder(path);
-  scheduleSaveSettings();
-  syncActiveUI();
-  return true;
-}
-function newDoc(): void {
-  activePane().newDoc();
-  syncActiveUI();
-  scheduleSaveSettings();
-}
-async function openFile(): Promise<void> {
-  const selected = await open({ multiple: false, filters: [{ name: "Markdown", extensions: ["md", "markdown"] }] });
-  if (typeof selected === "string") await openPath(selected);
-}
 async function refreshFolderContents(dir: string, opening = false): Promise<boolean> {
   const request = opening ? ++folderLoad : ++treeLoad;
   const res = await commands.listDir(dir);
@@ -1246,11 +1194,6 @@ function fileTreeMenu(node: import("./ipc/bindings").FileNode, x: number, y: num
       ];
   showContextMenu(x, y, items);
 }
-function closeOthers(keepId: string): void {
-  activePane().closeOtherTabs(keepId);
-  syncActiveUI();
-  scheduleSaveSettings();
-}
 function tabMenu(paneId: string, id: string, x: number, y: number): void {
   paneWorkspace.setActivePane(paneId);
   const t = activePane().tabInfo(id);
@@ -1264,50 +1207,6 @@ function tabMenu(paneId: string, id: string, x: number, y: number): void {
   }
   showContextMenu(x, y, items);
 }
-function requestClose(id: string): void {
-  activePane().closeTab(id);
-  syncActiveUI();
-  scheduleSaveSettings();
-}
-async function doSave(): Promise<void> {
-  const pane = activePane();
-  const activeId = pane.activeTabId();
-  if (!activeId) return;
-  const t = pane.tabInfo(activeId);
-  if (!t) return;
-  if (t.path) {
-    await pane.saveActive();
-    syncActiveUI();
-    return;
-  }
-  await doSaveAs();
-}
-
-async function doSaveAs(): Promise<void> {
-  const pane = activePane();
-  const tabId = pane.activeTabId();
-  if (!tabId) return;
-  const chosen = await save({ filters: [{ name: "Markdown", extensions: ["md"] }] });
-  if (typeof chosen !== "string") return;
-  if (pane !== activePane() || pane.activeTabId() !== tabId) return;
-  const path = pane.activePath();
-  if (path && samePath(path, chosen)) return doSave();
-  if (paneWorkspace.hasOpenPath(chosen)) {
-    errorBanner.show(tr("error.save", { msg: tr("save.alreadyOpen") }));
-    return;
-  }
-  const exists = await commands.pathExists(chosen);
-  if (exists.status === "error") { errorBanner.show(tr("error.save", { msg: exists.error })); return; }
-  const disk = exists.data ? await commands.readFile(chosen) : null;
-  if (disk?.status === "error") { errorBanner.show(tr("error.save", { msg: disk.error })); return; }
-  if (pane !== activePane() || pane.activeTabId() !== tabId || pane.activePath() !== path || paneWorkspace.hasOpenPath(chosen)) return;
-  const res = await pane.saveActiveAs(chosen, disk?.data ?? null);
-  if (!res) return;
-  if (res.status === "error") { console.error(res.error); errorBanner.show(tr("error.save", { msg: res.error })); return; }
-  syncActiveUI();
-  scheduleSaveSettings();
-}
-
 function flipTheme(): void {
   const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", next);

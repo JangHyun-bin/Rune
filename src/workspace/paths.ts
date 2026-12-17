@@ -30,3 +30,7 @@ export function isSameOrDescendant(path: string, ancestor: string): boolean {
   const parent = pathKey(ancestor).replace(/\/+$/, "");
   return key === parent || key.startsWith(parent + "/");
 }
+
+export function baseName(path: string): string {
+  return path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+}
