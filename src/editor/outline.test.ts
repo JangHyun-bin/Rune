@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { buildOutlineTree, filterOutlineTree, parseHeadings } from "./outline";
+import fixture from "../../fixtures/markdown/headings.json";
+import { mdRender } from "../export/render";
 
 describe("parseHeadings", () => {
+  it("agrees with publication and the workspace index on source headings and lines", () => {
+    for (const markdown of [fixture.markdown, fixture.markdown.replace(/\n/g, "\r\n")]) {
+      const rendered: { text: string; level: number }[] = [];
+      mdRender(markdown, { idPrefix: "chapter-", onHeading: ({ text, level }) => rendered.push({ text, level }) });
+      expect(rendered).toEqual(fixture.expected.map(({ text, level }) => ({ text, level })));
+      expect(parseHeadings(markdown)).toEqual(fixture.expected);
+    }
+  });
+
   it("parses ATX headings with levels and line numbers", () => {
     expect(parseHeadings("# One\ntext\n### Three ###")).toEqual([
       { level: 1, line: 1, text: "One" },

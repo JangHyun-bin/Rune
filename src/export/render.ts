@@ -1,7 +1,7 @@
 import MarkdownIt from "markdown-it";
 import katexPlugin from "@vscode/markdown-it-katex";
 import hljs from "highlight.js";
-import { markdownHeadingSlug } from "../editor/markdownLinks";
+import { markdownHeadingSlug, stripFrontMatter } from "../editor/outline";
 
 // PluginSimple: (md: MarkdownIt) => void
 type PluginSimple = (md: MarkdownIt) => void;
@@ -115,21 +115,6 @@ function decodeEntities(s: string): string {
   const el = document.createElement("textarea");
   el.innerHTML = s;
   return el.value;
-}
-
-function stripFrontMatter(source: string): string {
-  const hasBom = source.charCodeAt(0) === 0xfeff;
-  const body = hasBom ? source.slice(1) : source;
-  if (!body.startsWith("---")) return source;
-  const lines = body.split(/\r?\n/);
-  if (!/^---[ \t]*$/.test(lines[0] ?? "")) return source;
-
-  for (let i = 1; i < lines.length; i++) {
-    if (/^(---|\.\.\.)[ \t]*$/.test(lines[i])) {
-      return "\n".repeat(i + 1) + lines.slice(i + 1).join("\n");
-    }
-  }
-  return source;
 }
 
 export function footnoteDefinitions(source: string): { id: string; line: number }[] {

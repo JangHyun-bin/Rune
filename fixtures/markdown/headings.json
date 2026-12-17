@@ -1,0 +1,25 @@
+{
+  "markdown": "﻿---\ntitle: Sample\n# This is YAML, not a heading\n...\n\n  # Head **one**  ###\n\n````markdown\n# Hidden\n```\n~~~\n[Example](hidden.md)\n## Still hidden\n````\n\nSecond section\n---\n\n   ### 한국어 ###\n\n    # indented code\n\n~~~lang\n    ~~~\n## Hidden by tilde fence\n~~~\n\nEnd\n===\n\n[Open](other.md#guide)\n",
+  "expected": [
+    {
+      "level": 1,
+      "line": 6,
+      "text": "Head **one**"
+    },
+    {
+      "level": 2,
+      "line": 16,
+      "text": "Second section"
+    },
+    {
+      "level": 3,
+      "line": 19,
+      "text": "한국어"
+    },
+    {
+      "level": 1,
+      "line": 28,
+      "text": "End"
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+import MarkdownIt from "markdown-it";
+
 export interface HeadingItem {
   level: number;
   line: number;
@@ -8,35 +10,53 @@ export interface OutlineNode extends HeadingItem {
   children: OutlineNode[];
 }
 
-function isFence(line: string): boolean {
-  return /^\s*(```|~~~)/.test(line);
+export function markdownHeadingSlug(text: string): string {
+  return text
+    .trim()
+    .toLocaleLowerCase()
+    .replace(/[^\p{Letter}\p{Number}\p{Mark}\s-]/gu, "")
+    .replace(/\s+/g, "-");
 }
 
-function stripClosingHashes(text: string): string {
-  return text.replace(/[ \t]+#+[ \t]*$/, "").trim();
+export function headingLinesBySlug(headings: HeadingItem[]): Map<string, number | null> {
+  const lines = new Map<string, number | null>();
+  for (const heading of headings) {
+    const slug = markdownHeadingSlug(heading.text);
+    lines.set(slug, lines.has(slug) ? null : heading.line);
+  }
+  return lines;
 }
+
+export function stripFrontMatter(source: string): string {
+  const hasBom = source.charCodeAt(0) === 0xfeff;
+  const body = hasBom ? source.slice(1) : source;
+  if (!body.startsWith("---")) return body;
+  const lines = body.split(/\r?\n/);
+  if (!/^---[ \t]*$/.test(lines[0] ?? "")) return body;
+
+  for (let i = 1; i < lines.length; i++) {
+    if (/^(---|\.\.\.)[ \t]*$/.test(lines[i])) {
+      return "\n".repeat(i + 1) + lines.slice(i + 1).join("\n");
+    }
+  }
+  return body;
+}
+
+// Only tokenize blocks. Keep the inline Markdown source used for publication IDs.
+const blocks = new MarkdownIt({ html: false });
 
 export function parseHeadings(markdown: string): HeadingItem[] {
+  const source = stripFrontMatter(markdown);
+  if (!source.includes("#") && !source.includes("=") && !source.includes("-")) return [];
+  const tokens: ReturnType<typeof blocks.parse> = [];
+  blocks.block.parse(source.replace(/\r\n?/g, "\n"), blocks, {}, tokens);
   const headings: HeadingItem[] = [];
-  let inFence = false;
-  const lines = markdown.split(/\r?\n/);
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (isFence(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-
-    const match = /^(#{1,6})[ \t]+(.+?)\s*$/.exec(line);
-    if (!match) continue;
-
-    const text = stripClosingHashes(match[2]);
-    if (!text) continue;
-    headings.push({ level: match[1].length, line: i + 1, text });
+  for (let i = 0; i < tokens.length; i++) {
+    const { type, map, tag } = tokens[i];
+    if (type !== "heading_open" || !map) continue;
+    const text = tokens[i + 1]?.content;
+    if (text) headings.push({ level: Number(tag.slice(1)), line: map[0] + 1, text });
   }
-
   return headings;
 }
 

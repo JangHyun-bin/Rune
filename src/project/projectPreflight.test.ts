@@ -31,6 +31,17 @@ beforeEach(() => {
 });
 
 describe("project preflight", () => {
+  it("validates Setext headings and nested links without counting YAML links or losing line numbers", async () => {
+    const markdown = [
+      "---", "title: '[ignored](ghost.md)'", "---", "",
+      "Section one", "===", "[local](#section-one)", "[again](#section-one)",
+      "[a link with", "![cover](cover.png)](missing.md)", "[last](#absent)",
+    ].join("\r\n");
+    readFile.mockResolvedValue({ status: "ok", data: markdown });
+    const diagnostics = await preflightProject(createProject("Book", ["a.md"]), "C:\\book", files);
+    expect(diagnostics.map(({ line, value }) => [line, value])).toEqual([[9, "missing.md"], [11, "#absent"]]);
+  });
+
   it("uses a single workspace snapshot for nested links, with the inspected headings from each draft", async () => {
     const selected = [
       { path: "part/a.md", absolutePath: "/book/part/a.md" },

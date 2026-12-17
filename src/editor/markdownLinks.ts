@@ -5,7 +5,7 @@ import { forceLinting, linter, type Diagnostic } from "@codemirror/lint";
 import type { Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { isWindowsPath, samePath } from "../workspace/paths";
-import { parseHeadings } from "./outline";
+import { headingLinesBySlug, markdownHeadingSlug, parseHeadings } from "./outline";
 
 export type MarkdownLinkResolution =
   | { kind: "resolved"; path: string; line: number | null }
@@ -35,14 +35,6 @@ export interface MarkdownLinkExtensionOptions {
   diagnosticMessage: (kind: MarkdownLinkDiagnostic["kind"], href: string) => string;
   openLink: (path: string, line: number | null) => void;
   completionSources?: CompletionSource[];
-}
-
-export function markdownHeadingSlug(text: string): string {
-  return text
-    .trim()
-    .toLocaleLowerCase()
-    .replace(/[^\p{Letter}\p{Number}\p{Mark}\s-]/gu, "")
-    .replace(/\s+/g, "-");
 }
 
 function activeTarget(markdown: string, path: string): LinkTarget {
@@ -128,11 +120,7 @@ function createResolver(targets: LinkTarget[], currentPath: string | null, curre
     if (!fragment) return { kind: "resolved", path: target.path, line: null };
     let lines = slugs.get(target);
     if (!lines) {
-      lines = new Map();
-      for (const heading of target.headings) {
-        const slug = markdownHeadingSlug(heading.text);
-        lines.set(slug, lines.has(slug) ? null : heading.line);
-      }
+      lines = headingLinesBySlug(target.headings);
       slugs.set(target, lines);
     }
     const line = lines.get(fragment.toLocaleLowerCase());

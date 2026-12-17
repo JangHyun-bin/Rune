@@ -843,7 +843,7 @@ fn read_document(root: &Path, path: &Path) -> Option<IndexedDocument> {
         .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis())
         .unwrap_or_default();
-    let headings = parse_headings(&body);
+    let (headings, outbound_links) = parse_structure(&body);
     let title = headings
         .iter()
         .find(|heading| heading.level == 1)
@@ -865,7 +865,7 @@ fn read_document(root: &Path, path: &Path) -> Option<IndexedDocument> {
         title,
         tags,
         properties,
-        outbound_links: parse_outbound_links(&body),
+        outbound_links,
         headings,
         body,
     })
@@ -883,44 +883,47 @@ fn markdown_paths(root: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn parse_headings(markdown: &str) -> Vec<DocumentHeading> {
-    let mut headings = Vec::new();
-    let mut in_fence = false;
-    for (line_index, line) in markdown.lines().enumerate() {
-        let start = line.trim_start();
-        if start.starts_with("```") || start.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        let level = line.bytes().take_while(|byte| *byte == b'#').count();
-        if !(1..=6).contains(&level) || !matches!(line.as_bytes().get(level), Some(b' ' | b'\t')) {
-            continue;
-        }
-        let mut text = line[level + 1..].trim();
-        if let Some(split) = text.rfind([' ', '\t']) {
-            if text[split..].trim().bytes().all(|byte| byte == b'#') {
-                text = text[..split].trim();
-            }
-        }
-        if !text.is_empty() {
-            headings.push(DocumentHeading {
-                text: text.into(),
-                level,
-                line: line_index + 1,
-            });
+// Match the publication front matter boundaries and retain borrowed offsets.
+fn markdown_body(source: &str) -> &str {
+    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    if !body.starts_with("---") {
+        return body;
+    }
+    let mut lines = body.split_inclusive('\n');
+    let opening = lines.next().unwrap_or("");
+    if opening.trim_end() != "---" {
+        return body;
+    }
+    let mut offset = opening.len();
+    for line in lines {
+        offset += line.len();
+        if matches!(line.trim_end(), "---" | "...") {
+            return &body[offset..];
         }
     }
-    headings
+    body
+}
+
+fn heading_text(block: &str) -> String {
+    let source = block.trim_end();
+    if let Some((title, _underline)) = source.rsplit_once('\n') {
+        return title.trim().replace("\r\n", "\n");
+    }
+    let title = source.trim_start_matches('#');
+    let without_hashes = title.trim_end_matches('#');
+    if without_hashes.ends_with([' ', '\t']) {
+        without_hashes.trim().to_string()
+    } else {
+        title.trim().to_string()
+    }
 }
 
 fn parse_frontmatter_values(markdown: &str, key: &str) -> Vec<String> {
-    let mut lines = markdown.lines();
-    if lines.next().map(str::trim) != Some("---") {
+    let source = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    if markdown_body(source).len() == source.len() {
         return Vec::new();
     }
+    let mut lines = source.lines().skip(1);
     let mut values = Vec::new();
     let mut in_list = false;
     for line in lines {
@@ -1018,10 +1021,14 @@ fn source_offset(source: &str, slice: &str) -> Option<usize> {
     (source.get(start..start.checked_add(slice.len())?) == Some(slice)).then_some(start)
 }
 
-fn parse_outbound_links(markdown: &str) -> Vec<OutboundLink> {
+fn parse_structure(markdown: &str) -> (Vec<DocumentHeading>, Vec<OutboundLink>) {
     use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
-    let parser = Parser::new_ext(markdown, Options::ENABLE_TABLES | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH);
+    let body = markdown_body(markdown);
+    let offset = markdown.len() - body.len();
+    let parser = Parser::new_ext(body, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH);
+    let mut headings = Vec::new();
+    let mut heading_line = 1;
+    let mut previous_heading = 0;
     let mut links = Vec::new();
     let mut add = |href: &str| {
         if href.is_empty() { return; }
@@ -1036,11 +1043,20 @@ fn parse_outbound_links(markdown: &str) -> Vec<OutboundLink> {
     for (_, definition) in parser.reference_definitions().iter() {
         add(&definition.dest);
     }
-    for event in parser {
-        if let Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }
-            | Tag::Image { link_type: LinkType::Inline, dest_url, .. }) = event
-        {
-            add(&dest_url);
+    for (event, range) in parser.into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let start = offset + range.start;
+                heading_line += markdown[previous_heading..start].bytes().filter(|b| *b == b'\n').count();
+                previous_heading = start;
+                let text = heading_text(&body[range]);
+                if !text.is_empty() {
+                    headings.push(DocumentHeading { text, level: level as usize, line: heading_line });
+                }
+            }
+            Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }
+                | Tag::Image { link_type: LinkType::Inline, dest_url, .. }) => add(&dest_url),
+            _ => {}
         }
     }
     links.sort_unstable_by_key(|link| link.byte_start);
@@ -1051,7 +1067,7 @@ fn parse_outbound_links(markdown: &str) -> Vec<OutboundLink> {
         link.line = line;
         previous = link.byte_start;
     }
-    links
+    (headings, links)
 }
 
 fn resolve_link_path(source_path: &Path, href: &str) -> Option<PathBuf> {
@@ -1259,6 +1275,26 @@ mod tests {
         assert!(!to.exists());
         assert_eq!(std::fs::read_to_string(&links).unwrap(), "[A](a.md)");
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), external);
+    }
+
+    #[test]
+    fn heading_fixture_matches_the_outline_and_preserves_link_offsets() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../fixtures/markdown/headings.json")).unwrap();
+        let source = fixture["markdown"].as_str().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("headings.md");
+        for markdown in [source.to_string(), source.replace('\n', "\r\n")] {
+            std::fs::write(&path, &markdown).unwrap();
+            let document = read_document(dir.path(), &path).unwrap();
+            let headings: Vec<_> = document.headings.iter().map(|heading| serde_json::json!({
+                "text": heading.text, "level": heading.level, "line": heading.line,
+            })).collect();
+            assert_eq!(serde_json::json!(headings), fixture["expected"]);
+            assert_eq!(document.outbound_links.len(), 1);
+            let link = &document.outbound_links[0];
+            assert_eq!(&markdown[link.byte_start..link.byte_end], "other.md#guide");
+            assert_eq!(link.line, 31);
+        }
     }
 
     #[test]

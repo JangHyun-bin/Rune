@@ -5,7 +5,7 @@ import {
 export { materializeProjectHtml, materializeProjectHtmlForOutput, type ProjectPublication, type ProjectAsset } from "../export/publicationAssets";
 import { buildHtmlDocument, documentLanguage, type HtmlDocumentOptions } from "../export/exportDoc";
 import { renderBody, type RenderedHeading } from "../export/render";
-import { markdownHeadingSlug } from "../editor/markdownLinks";
+import { markdownHeadingSlug } from "../editor/outline";
 import type { CitationOutput } from "../ipc/bindings";
 import { activePublishingProfile, type ProjectOutputFormat, type RuneProject } from "./project";
 import {

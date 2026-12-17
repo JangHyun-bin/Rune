@@ -1,8 +1,7 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { footnoteDefinitions } from "../export/render";
 import { commands, type LinkTarget, type CitationOutput, type StyledCitation } from "../ipc/bindings";
-import { markdownHeadingSlug, resolveMarkdownHref } from "../editor/markdownLinks";
-import { parseHeadings } from "../editor/outline";
+import { headingLinesBySlug, markdownHeadingSlug, parseHeadings, stripFrontMatter } from "../editor/outline";
 import { activePublishingProfile, validateProject, type RuneProject } from "./project";
 import { isWindowsPath, pathKey } from "../workspace/paths";
 import { absoluteSibling, isWithinRoot } from "../export/publicationAssets";
@@ -47,6 +46,7 @@ interface ProjectSource {
   absolutePath: string;
   markdown: string;
   headings: LinkTarget["headings"];
+  linesBySlug: Map<string, number | null>;
 }
 
 interface MarkdownNode {
@@ -88,10 +88,6 @@ export function hasFatalProjectDiagnostics(diagnostics: ProjectDiagnostic[]): bo
   return diagnostics.some((diagnostic) => diagnostic.severity === "error");
 }
 
-function lineAt(markdown: string, offset: number): number {
-  return markdown.slice(0, offset).split("\n").length;
-}
-
 function normalizedLabel(markdown: string, from: number, to: number): string {
   return markdown.slice(from + 1, to - 1).trim().toLowerCase().replace(/\s+/g, " ");
 }
@@ -103,7 +99,17 @@ function childText(markdown: string, node: MarkdownNode, name: string): string |
   return null;
 }
 
-function markdownDestinations(markdown: string): MarkdownDestination[] {
+function markdownDestinations(source: string): MarkdownDestination[] {
+  if (!source.includes("[")) return [];
+  const markdown = stripFrontMatter(source);
+  let offset = 0;
+  let line = 1;
+  // A nested image can precede its enclosing link's URL.
+  function lineAt(position: number) {
+    while (offset < position) if (markdown.charCodeAt(offset++) === 10) line++;
+    while (offset > position) if (markdown.charCodeAt(--offset) === 10) line--;
+    return line;
+  }
   const definitions = new Map<string, string>();
   const tree = markdownLanguage.parser.parse(markdown);
   let cursor = tree.cursor();
@@ -124,10 +130,10 @@ function markdownDestinations(markdown: string): MarkdownDestination[] {
     if (!parent || (parent.name !== "Link" && parent.name !== "Image")) continue;
     const kind = parent.name === "Image" ? "image" : "link";
     if (cursor.name === "URL") {
-      destinations.push({ kind, href: unwrapUrl(markdown.slice(cursor.from, cursor.to)), label: "", line: lineAt(markdown, parent.from) });
+      destinations.push({ kind, href: unwrapUrl(markdown.slice(cursor.from, cursor.to)), label: "", line: lineAt(parent.from) });
     } else if (cursor.name === "LinkLabel" && childText(markdown, parent, "URL") === null) {
       const label = normalizedLabel(markdown, cursor.from, cursor.to);
-      destinations.push({ kind, href: definitions.get(label) ?? null, label, line: lineAt(markdown, parent.from) });
+      destinations.push({ kind, href: definitions.get(label) ?? null, label, line: lineAt(parent.from) });
     }
   } while (cursor.next());
   return destinations;
@@ -172,17 +178,20 @@ function localResourcePath(sourcePath: string, href: string): string | null | fa
 function hasDocumentTarget(
   href: string,
   source: ProjectSource,
-  targets: ReadonlyMap<string, LinkTarget>,
+  targets: ReadonlyMap<string, ProjectSource>,
 ): boolean {
-  const hash = href.indexOf("#");
-  const fragment = hash < 0 ? "" : href.slice(hash);
   const path = localResourcePath(source.absolutePath, href);
   if (path === false) return false;
-  if (path === null) {
-    return resolveMarkdownHref(fragment, [], source.absolutePath, source.markdown).kind === "resolved";
+  const target = path === null ? source : targets.get(pathKey(path));
+  if (!target) return false;
+  const hash = href.indexOf("#");
+  if (hash === -1 || hash === href.length - 1) return true;
+  try {
+    const fragment = decodeURIComponent(href.slice(hash + 1)).toLocaleLowerCase();
+    return typeof target.linesBySlug.get(fragment) === "number";
+  } catch {
+    return false;
   }
-  const target = targets.get(pathKey(path));
-  return !!target && resolveMarkdownHref(fragment, [target], target.path).kind === "resolved";
 }
 
 function duplicateIdDiagnostics(
@@ -263,11 +272,12 @@ export async function inspectProject(
       diagnostics.push({ severity: "error", kind: "unreadableFile", path, line: null, value: path });
       continue;
     }
+    const headings = parseHeadings(contents.data);
     sources.push({
       path,
       absolutePath,
       markdown: contents.data,
-      headings: parseHeadings(contents.data),
+      headings, linesBySlug: headingLinesBySlug(headings),
     });
   }
 
@@ -338,17 +348,17 @@ export async function inspectProject(
 
   // 모든 원고의 link를 한 시점의 index와 대조. 제목은 검사한 본문에서 가져옴.
   const indexed = sources.length ? await commands.workspaceIndexLinkTargets(root, null) : null;
-  const targets = new Map<string, LinkTarget>();
+  const targets = new Map<string, ProjectSource>();
   if (indexed?.status === "error") {
     for (const { path } of sources) {
       diagnostics.push({ severity: "error", kind: "indexUnavailable", path, line: null, value: path });
     }
   } else if (indexed) {
-    const selected = new Map(sources.map((source) => [pathKey(source.absolutePath), source.headings]));
+    const selected = new Map(sources.map((source) => [pathKey(source.absolutePath), source]));
     for (const target of indexed.data) {
       const key = pathKey(target.path);
-      const headings = selected.get(key);
-      if (headings) targets.set(key, { ...target, headings });
+      const document = selected.get(key);
+      if (document) targets.set(key, document);
     }
   }
 
