@@ -41,7 +41,7 @@ Rune is a cross-platform markdown writer that formats **as you type** — code, 
 - 🖼️ **Images** — paste or drop; saved beside your doc in `assets/` and shown inline
 - 🗂️ **Workspace** — open a folder, browse the file tree, debounced autosave
 - 🧩 **Multi-tab** — Chrome-like tabs; each keeps its own content, cursor, and undo history
-- 🪟 **Dockable Views (v1.0.1 preview)** — native tear-off and exact-target re-docking are behind `VITE_NATIVE_DOCKING=1` until the remaining Linux desktop release gate passes; menu actions remain available as fallbacks
+- 🪟 **Dockable views** — use the menu to move a view to its own window and dock it again. Native pointer dragging between windows is a preview enabled at build time with `VITE_NATIVE_DOCKING=1`.
 - ⌘ **Command palette** (Ctrl/Cmd-K) **· full-text search · external-change watch**
 - 📤 **Export** — HTML with local images, PDF via Print, plus DOCX/EPUB with an installed [Pandoc](https://pandoc.org/)
 - 🌐 **Four languages** — English · 한국어 · 日本語 · 简体中文
@@ -50,7 +50,7 @@ Rune is a cross-platform markdown writer that formats **as you type** — code, 
 
 ## Saving, moving tabs and publishing
 
-The current source is a candidate for v1.1.0. The download links below point to the published v1.0.3 installers.
+**Save all open manuscripts before upgrading from v1.0.3.** The older updater can quit before recent edits reach disk. See the [v1.1.0 release notes](RELEASE_NOTES.md) and [rollback instructions](docs/qa/v1.1.0.md#rollback).
 
 - **Saving** compares the file with the version the tab last read or saved. If another editor or pane changed it, choose **Load disk version** to use the disk copy or **Save my version** to replace the version Rune detected. Save As keeps your draft in a different file.
 - **Recovery** keeps unreadable or unsupported snapshots in a separate file and reports its location. A draft that conflicts with the file on disk reopens as an untitled document. Save it separately to keep both versions.
@@ -65,12 +65,14 @@ Get the latest installer for your OS from the [**Releases**](https://github.com/
 
 | OS | Download |
 |----|----------|
-| **macOS** · Apple Silicon | [`Rune_1.0.3_aarch64.dmg`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_aarch64.dmg) |
-| **macOS** · Intel | [`Rune_1.0.3_x64.dmg`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_x64.dmg) |
-| **Windows** | [`.msi`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_x64_en-US.msi) · [`.exe`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_x64-setup.exe) |
-| **Linux** | [`.deb`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_amd64.deb) · [`.rpm`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune-1.0.3-1.x86_64.rpm) · [`.AppImage`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_amd64.AppImage) |
+| **macOS** · Apple Silicon | [`Rune_1.1.0_aarch64.dmg`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_aarch64.dmg) |
+| **macOS** · Intel | [`Rune_1.1.0_x64.dmg`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_x64.dmg) |
+| **Windows** | [`.msi`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_x64_en-US.msi) · [`.exe`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_x64-setup.exe) |
+| **Linux** | [`.deb`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_amd64.deb) · [`.rpm`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune-1.1.0-1.x86_64.rpm) · [`.AppImage`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_amd64.AppImage) |
 
-> **macOS:** CI signs, notarizes, staples, and verifies both Apple Silicon and Intel DMGs.
+- **macOS** — CI signs, notarizes, staples, and verifies the app inside each DMG. Copy Rune to Applications from the image for your processor.
+- **Windows** — installers lack an Authenticode signature and may trigger a SmartScreen “Unknown publisher” warning. Automatic updates use a separate signature.
+- **Publishing** — HTML and PDF work out of the box. Install Pandoc for Word and EPUB. Check installer hashes against [SHA256SUMS.txt](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/SHA256SUMS.txt).
 
 ## Why Rune?
 
@@ -97,11 +99,11 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri -- build --no-bundle -- --locked
 ```
 
-The [v1.1.0 QA guide](docs/qa/v1.1.0.md) covers native editor and publication tests, large-document benchmarks, and installer verification. The package check runs without release credentials and never publishes installers.
+The [v1.1.0 QA guide](docs/qa/v1.1.0.md) covers recovery, publication, editing performance, installers, and updates. Routine desktop tests run on GitHub-hosted machines. The package check uses a temporary signing key to test installation and updates without publishing packages.
 
-Native View docking is release-gated separately from browser-scripted tests. `npm run test:e2e:workbench` performs real operating-system pointer input, verifies the requested persisted destination, preserves a dirty editor, and checks the result after two application restarts. Hosted Windows and macOS pass this gate; hosted Linux verifies the native pointer boundary, while complete cross-window evidence still requires a normal Linux desktop because Xvfb/Openbox and `tauri-driver` reparent the input surface separately. Docking moves Workbench Views only; editor tabs and document bodies are not transferred through the docking protocol.
+[CI](.github/workflows/ci.yml) on Windows and macOS and [desktop QA](.github/workflows/desktop-qa.yml) on Linux use the native OS pointer to tear off Outline, dock it after Search in the Panel, and check that the layout and unsaved draft survive two restarts. Linux uses an isolated Xorg desktop with Xfce. Editor tab moves have separate tests.
 
-Pushing a `v*` tag triggers GitHub Actions to build Windows/macOS/Linux installers and publish a release ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
+Run the [release workflow](.github/workflows/release.yml) manually on main for a signed rehearsal with notarization and install checks. A `v*` tag also stages a draft on GitHub, verifies packages, signatures, updater URLs, checksums and the source commit, then publishes it.
 
 ## Roadmap
 

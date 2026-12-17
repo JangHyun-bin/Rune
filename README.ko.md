@@ -41,7 +41,7 @@ Rune은 **입력하는 즉시** 서식이 적용되는 크로스플랫폼 마크
 - 🖼️ **이미지** — 붙여넣기/드롭 → 문서 옆 `assets/`에 저장 → 인라인 표시
 - 🗂️ **워크스페이스** — 폴더 열기 + 파일 트리 + 디바운스 자동저장
 - 🧩 **멀티탭** — 크롬 같은 탭; 탭별 내용·커서·undo 기록 보존
-- 🪟 **도킹 가능한 뷰(v1.0.1 프리뷰)** — 남은 Linux 데스크톱 릴리스 게이트가 통과할 때까지 네이티브 tear-off와 정확 위치 re-dock은 `VITE_NATIVE_DOCKING=1` 뒤에 유지; 메뉴 동작은 보조 수단으로 제공
+- 🪟 **Workbench View 분리** — 메뉴에서 별도 창으로 열고 다시 배치 가능. OS pointer로 창 사이를 이동하는 기능은 `VITE_NATIVE_DOCKING=1`로 build할 때만 활성화.
 - ⌘ **커맨드 팔레트** (Ctrl/Cmd-K) **· 전문 검색 · 외부 변경 감시**
 - 📤 **내보내기** — 그림을 함께 저장하는 HTML, 인쇄를 통한 PDF, 설치된 [Pandoc](https://pandoc.org/)을 이용한 DOCX/EPUB
 - 🌐 **4개 언어** — English · 한국어 · 日本語 · 简体中文
@@ -50,7 +50,7 @@ Rune은 **입력하는 즉시** 서식이 적용되는 크로스플랫폼 마크
 
 ## 저장과 tab 이동, 출판
 
-현재 source는 v1.1.0 후보. 아래 다운로드 link는 공개된 v1.0.3 설치본을 가리킴.
+**v1.0.3에서 올리기 전에 모든 원고 저장 필요.** 이전 updater가 마지막 편집 내용을 쓰기 전에 종료될 수 있음. [v1.1.0 변경 내용](RELEASE_NOTES.md)과 [이전 버전으로 돌아가는 방법](docs/qa/v1.1.0.md#rollback) 참고.
 
 - **저장** 시 각 tab이 마지막으로 읽거나 저장한 원문과 disk의 본문을 대조. 다른 편집기나 pane이 먼저 저장했다면 다시 읽기 또는 내 편집본 저장을 선택. 양쪽을 보존하려면 다른 이름으로 저장.
 - **복구** 시 해석할 수 없는 snapshot은 별도 file로 보존하고 위치를 표시. disk의 원문과 충돌하는 초안은 제목 없는 문서로 복구. 두 원고를 모두 남기려면 다른 이름으로 저장.
@@ -65,12 +65,14 @@ Rune은 **입력하는 즉시** 서식이 적용되는 크로스플랫폼 마크
 
 | OS | 다운로드 |
 |----|----------|
-| **macOS** · Apple Silicon | [`Rune_1.0.3_aarch64.dmg`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_aarch64.dmg) |
-| **macOS** · Intel | [`Rune_1.0.3_x64.dmg`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_x64.dmg) |
-| **Windows** | [`.msi`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_x64_en-US.msi) · [`.exe`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_x64-setup.exe) |
-| **Linux** | [`.deb`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_amd64.deb) · [`.rpm`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune-1.0.3-1.x86_64.rpm) · [`.AppImage`](https://github.com/JangHyun-bin/Rune/releases/download/v1.0.3/Rune_1.0.3_amd64.AppImage) |
+| **macOS** · Apple Silicon | [`Rune_1.1.0_aarch64.dmg`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_aarch64.dmg) |
+| **macOS** · Intel | [`Rune_1.1.0_x64.dmg`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_x64.dmg) |
+| **Windows** | [`.msi`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_x64_en-US.msi) · [`.exe`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_x64-setup.exe) |
+| **Linux** | [`.deb`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_amd64.deb) · [`.rpm`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune-1.1.0-1.x86_64.rpm) · [`.AppImage`](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/Rune_1.1.0_amd64.AppImage) |
 
-> **macOS:** CI에서 Apple Silicon·Intel DMG를 서명·공증·스테이플링하고 설치 검증까지 수행합니다.
+- **macOS**는 Apple Silicon과 Intel용 DMG 안의 app에 Developer ID 서명과 notarization을 적용하고 ticket 부착 및 Gatekeeper 실행 허용 여부를 확인. 설치 시 해당 DMG에서 Rune을 응용 프로그램으로 복사.
+- **Windows** 설치본은 Authenticode 미서명. SmartScreen에서 “알 수 없는 게시자” 경고가 나타날 수 있음. 자동 update에는 별도 서명 사용.
+- **출판** 시 HTML·PDF는 기본 지원. Word·EPUB는 Pandoc 별도 설치 필요. [SHA256SUMS.txt](https://github.com/JangHyun-bin/Rune/releases/download/v1.1.0/SHA256SUMS.txt)로 설치본 확인 가능.
 
 ## 왜 Rune?
 
@@ -97,11 +99,11 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri -- build --no-bundle -- --locked
 ```
 
-실제 app의 저장·복구와 출판 검증, 대용량 원고 benchmark, OS별 설치본 확인 절차는 [v1.1.0 QA](docs/qa/v1.1.0.md) 참고. `package-check`는 release credential 없이 설치와 실행만 확인.
+[v1.1.0 QA](docs/qa/v1.1.0.md)에서 저장·복구, 출판, 대용량 편집, 설치·update 검증 범위 확인 가능. 일상 QA는 원격 GitHub Actions에서 실행. `package-check`는 임시 key로 update를 시험하고 설치본을 공개하지 않음.
 
-`npm run test:e2e:workbench`는 실제 OS pointer로 Workbench View를 분리하고 지정된 위치에 돌려놓은 뒤, 미저장 원고와 배치가 두 번의 재시작 후에도 유지되는지 확인. Windows·macOS는 hosted runner에서 전체 동작 검증. Linux는 Xvfb/Openbox와 `tauri-driver`가 입력 영역과 창을 따로 옮겨 실제 desktop에서 창 사이 이동을 추가로 확인해야 함. 편집기 tab 이동은 별도 검증.
+Windows·macOS는 [CI](.github/workflows/ci.yml), Linux는 Xorg와 Xfce를 사용하는 [desktop QA](.github/workflows/desktop-qa.yml)에서 OS pointer로 창 분리와 복귀 검증. Outline이 Panel의 Search 뒤에 놓이고 미저장 원고가 두 번의 재시작 뒤에도 유지되는지 확인. 편집기 tab 이동은 별도 검증.
 
-`v*` tag를 push하면 [release workflow](.github/workflows/release.yml)가 Windows·macOS·Linux 설치본을 생성하고 배포.
+[release workflow](.github/workflows/release.yml)를 main에서 수동 실행하면 서명·notarization과 설치를 검증. `v*` tag를 push하면 추가로 GitHub draft에서 설치본·서명·updater 경로·SHA-256과 source commit을 대조한 뒤 공개.
 
 ## 로드맵
 
