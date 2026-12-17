@@ -34,3 +34,13 @@ await withEditorFixture(async ({ folder, source, settings, launch }) => {
   writeFileSync(settings, JSON.stringify({ locale: "en", editorMode: "source", lastFolder: folder, openTabs: [entry] }));
   await launch("workspace.smoke.mjs", "external-files");
 });
+
+await withEditorFixture(async ({ settings, state, launch }) => {
+  const original = Buffer.from([0xff, 0xfe, 0x31]);
+  writeFileSync(settings, original);
+  await launch("settings.smoke.mjs", "settings");
+  const copies = readdirSync(state).filter((name) => name.startsWith("settings-unrecognized-"));
+  assert.equal(copies.length, 1);
+  assert.deepEqual(readFileSync(join(state, copies[0])), original);
+  assert.equal(readFileSync(settings, "utf8"), '{"theme":"dark","changedExternally":true}');
+});

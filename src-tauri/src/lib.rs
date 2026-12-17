@@ -1,6 +1,6 @@
 mod citations;
 mod fs_ops;
-mod hot_exit;
+mod session_file;
 mod native_drag;
 mod menu;
 mod commands;

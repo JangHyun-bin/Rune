@@ -1,5 +1,6 @@
+use crate::session_file;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -73,19 +74,53 @@ pub struct Settings {
     pub pane_layout: Option<PaneWorkspaceSnapshot>,
 }
 
-pub fn load(path: &PathBuf) -> Settings {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+#[derive(Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredSettings {
+    pub settings: Settings,
+    pub revision: Option<String>,
+    pub preserved_path: Option<String>,
 }
 
-pub fn save(path: &Path, s: &Settings) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    crate::fs_ops::write_text_file_atomic(path, &json)
+pub fn load(path: &Path) -> Result<StoredSettings, String> {
+    let Some(record) = session_file::load(path)? else {
+        return Ok(StoredSettings::default());
+    };
+    let value = record.snapshot.filter(serde_json::Value::is_object);
+    let had_pane = value
+        .as_ref()
+        .is_some_and(|value| !value["paneLayout"].is_null());
+    let parsed = value.and_then(|value| serde_json::from_value::<Settings>(value).ok());
+    let incomplete = parsed.as_ref().is_none_or(|settings| {
+        had_pane
+            && settings
+                .pane_layout
+                .as_ref()
+                .is_none_or(|pane| pane.version != 1)
+    });
+    let preserved_path = if incomplete {
+        Some(session_file::preserve(
+            path,
+            &record.revision,
+            "settings-unrecognized-",
+        )?)
+    } else {
+        None
+    };
+    Ok(StoredSettings {
+        revision: Some(record.revision),
+        settings: parsed.unwrap_or_default(),
+        preserved_path,
+    })
+}
+
+pub fn save(
+    path: &Path,
+    settings: &Settings,
+    expected: Option<&str>,
+) -> Result<Option<String>, String> {
+    let source = serde_json::to_vec_pretty(settings).map_err(|error| error.to_string())?;
+    session_file::replace(path, &source, expected)
 }
 
 #[cfg(test)]
@@ -96,18 +131,22 @@ mod tests {
     fn roundtrip_and_default() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
-        assert_eq!(load(&p).theme, None);
-        assert_eq!(load(&p).editor_width, None);
-        assert_eq!(load(&p).sidebar_width, None);
-        assert!(load(&p).layout.is_none());
-        assert!(load(&p).pane_layout.is_none());
-        assert!(load(&p).workbench_layout.is_none());
+        let initial = load(&p).unwrap();
+        assert!(initial.revision.is_none());
+        assert!(initial.preserved_path.is_none());
+        assert!(initial.settings.theme.is_none());
+        assert!(initial.settings.editor_width.is_none());
+        assert!(initial.settings.sidebar_width.is_none());
+        assert!(initial.settings.layout.is_none());
+        assert!(initial.settings.pane_layout.is_none());
+        assert!(initial.settings.workbench_layout.is_none());
         std::fs::write(
             &p,
             r#"{"theme":"light","openTabs":["/w/legacy.md"],"layout":{"sidebarWidth":280}}"#,
         )
         .unwrap();
-        let legacy = load(&p);
+        let stored = load(&p).unwrap();
+        let legacy = stored.settings;
         assert_eq!(legacy.open_tabs, vec!["/w/legacy.md".to_string()]);
         assert!(legacy.pane_layout.is_none());
         let s = Settings {
@@ -175,14 +214,17 @@ mod tests {
                 ],
             }),
         };
-        save(&p, &s).unwrap();
+        save(&p, &s, stored.revision.as_deref()).unwrap().unwrap();
         let raw_json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(
             raw_json["paneLayout"]["root"]["children"][0]["paneId"],
             serde_json::json!("pane-1")
         );
-        assert_eq!(raw_json["paneLayout"]["activePaneId"], serde_json::json!("pane-2"));
+        assert_eq!(
+            raw_json["paneLayout"]["activePaneId"],
+            serde_json::json!("pane-2")
+        );
         assert_eq!(
             raw_json["paneLayout"]["panes"][0]["openTabs"][0],
             serde_json::json!("/w/a.md")
@@ -194,7 +236,7 @@ mod tests {
                 "custom": { "future": ["shape", 42] }
             })
         );
-        let got = load(&p);
+        let got = load(&p).unwrap().settings;
         assert_eq!(got.theme.as_deref(), Some("dark"));
         assert_eq!(got.open_tabs, vec!["/w/a.md".to_string()]);
         assert_eq!(got.editor_width.as_deref(), Some("wide"));
@@ -210,7 +252,10 @@ mod tests {
             }))
         );
         assert_eq!(got.view_window_layout.as_ref().unwrap()["version"], 2);
-        assert_eq!(got.view_window_layout.as_ref().unwrap()["windows"][0]["label"], "view-3");
+        assert_eq!(
+            got.view_window_layout.as_ref().unwrap()["windows"][0]["label"],
+            "view-3"
+        );
         let layout = got.layout.unwrap();
         assert_eq!(layout.sidebar_width, Some(330));
         assert_eq!(layout.outline_height, Some(180));
@@ -231,6 +276,46 @@ mod tests {
             }
             PaneLayoutNode::Pane { .. } => panic!("expected split pane layout"),
         }
+    }
+
+    #[test]
+    fn archives_corrupted_or_unsupported_settings_before_replacing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for bytes in [
+            b"{bad".as_slice(),
+            b"null",
+            b"[]",
+            &[0xff],
+            br#"{"theme":13}"#,
+            br#"{"paneLayout":{"version":3}}"#,
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let stored = load(&path).unwrap();
+            let backup = stored.preserved_path.unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            save(&path, &stored.settings, stored.revision.as_deref())
+                .unwrap()
+                .unwrap();
+            assert_eq!(std::fs::read(&backup).unwrap(), bytes);
+            assert!(load(&path).unwrap().preserved_path.is_none());
+        }
+    }
+
+    #[test]
+    fn guards_existing_and_new_settings_against_racing_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = Settings::default();
+        let old = save(&path, &settings, None).unwrap().unwrap();
+        std::fs::write(&path, r#"{"theme":"light"}"#).unwrap();
+        assert!(save(&path, &settings, None).unwrap().is_none());
+        assert!(save(&path, &settings, Some(&old)).unwrap().is_none());
+        assert_eq!(
+            load(&path).unwrap().settings.theme.as_deref(),
+            Some("light")
+        );
+        assert!(load(dir.path()).is_err());
     }
 
     #[test]
@@ -257,7 +342,7 @@ mod tests {
         )
         .unwrap();
 
-        let got = load(&p);
+        let got = load(&p).unwrap().settings;
         assert_eq!(got.theme.as_deref(), Some("dark"));
         assert_eq!(got.open_tabs, vec!["/w/a.md".to_string()]);
         let layout = got.layout.unwrap();
@@ -299,12 +384,15 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = load(&p);
+        let stored = load(&p).unwrap();
+        let loaded = stored.settings;
         assert_eq!(loaded.named_layouts, Some(named_layouts.clone()));
         assert_eq!(loaded.active_named_layout.as_deref(), Some("saved:Writing"));
         assert_eq!(loaded.focus_mode, Some(true));
         assert_eq!(loaded.typewriter_mode, Some(false));
-        save(&p, &loaded).unwrap();
+        save(&p, &loaded, stored.revision.as_deref())
+            .unwrap()
+            .unwrap();
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(saved["namedLayouts"], named_layouts);

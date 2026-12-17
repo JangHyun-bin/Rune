@@ -63,14 +63,17 @@ export function createSettingsSaveScheduler(save: () => void, delay: number) {
   let pending = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  const cancel = (): void => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    pending = false;
+  };
   const saveNow = (): void => {
     if (!enabled) {
       pending = true;
       return;
     }
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
-    pending = false;
+    cancel();
     save();
   };
   const schedule = (): void => {
@@ -86,6 +89,7 @@ export function createSettingsSaveScheduler(save: () => void, delay: number) {
   };
 
   return {
+    cancel,
     schedule,
     saveNow,
     enable(flushPending = true): void {

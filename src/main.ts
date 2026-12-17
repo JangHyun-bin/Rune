@@ -16,7 +16,7 @@ import {
   createWorkspaceChangeQueue, needsTreeRescan, planWorkspaceChange, workspaceEntries, type WorkspaceChange,
 } from "./workspace/workspaceChanges";
 import { createWorkspaceIndexController } from "./workspace/workspaceIndexController";
-import { commands, type FileNode, type PathChangePlan } from "./ipc/bindings";
+import { commands, type FileNode, type Settings, type PathChangePlan } from "./ipc/bindings";
 import { confirm as confirmDialog, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import { check } from "@tauri-apps/plugin-updater";
@@ -55,11 +55,13 @@ import { promptModal } from "./workspace/promptModal";
 import { runPathChange } from "./workspace/pathChangeFlow";
 import { showPathChangePreview } from "./workspace/pathChangePreview";
 import { clearFindHighlights, findHighlightExtension, setFindHighlights } from "./editor/findHighlights";
-import { createSettingsSaveScheduler, DEFAULT_LAYOUT, normalizeLayoutSettings, normalizePersistedWorkbenchLayout, parseLayoutSettingsJson, serializeLayoutSettings, type LayoutSettings, type ResolvedLayoutSettings } from "./workspace/layoutSettings";
+import { DEFAULT_LAYOUT, normalizeLayoutSettings, normalizePersistedWorkbenchLayout, parseLayoutSettingsJson, serializeLayoutSettings, type LayoutSettings, type ResolvedLayoutSettings } from "./workspace/layoutSettings";
 import { clampEditorFontScale, stepEditorFontScale, EDITOR_FONT_DEFAULT, clampUiScale, UI_SCALE_DEFAULT } from "./theme/scale";
 import { createPaneWorkspace, type PaneWorkspace } from "./workspace/paneWorkspace";
 import { isTauri } from "@tauri-apps/api/core";
 import { normalizePaneWorkspaceSnapshot } from "./workspace/panePersistence";
+import { createSettingsSession } from "./workspace/settingsSession";
+import { createSessionLifecycle } from "./workspace/sessionLifecycle";
 import { createRecoverySession } from "./workspace/recoverySession";
 import { dropZoneRect, firstMarkdownPath, hitPaneDropZone, physicalToCssPoint } from "./workspace/dropTargets";
 import { createNativeFileOpenQueue, createTabDrag, handleNativeFileDrop, type ResolvedDropTarget } from "./workspace/fileDrop";
@@ -819,17 +821,17 @@ function applyLocale(l: Locale): void {
   broadcastViewWindowPresentation();
   scheduleSaveSettings();
 }
-const settingsSaveScheduler = createSettingsSaveScheduler(
-  () => {
-    void commands.saveSettings(settingsSnapshot()).then((result) => {
-      if (import.meta.env.VITE_WDIO === "1" && result.status === "ok") {
-        document.documentElement.dataset.wdioSavedWindowCount = String(viewWindowHost?.layoutSnapshot().windows.length ?? 0);
-      }
-    });
+const settingsSession = createSettingsSession({
+  files: commands,
+  snapshot: settingsSnapshot,
+  showError: (message) => errorBanner.show(message),
+  onSaved: (snapshot) => {
+    if (import.meta.env.VITE_WDIO === "1") {
+      document.documentElement.dataset.wdioSavedWindowCount = String(snapshot.viewWindowLayout?.windows.length ?? 0);
+    }
   },
-  500,
-);
-const showHotExitError = (error: unknown): void => {
+});
+const showSessionError = (error: unknown): void => {
   const message = error instanceof Error ? error.message : String(error);
   console.error(message);
   errorBanner.show(tr("error.save", { msg: message }));
@@ -840,23 +842,21 @@ const hotExitStore = createRecoverySession({
   restore: (snapshot) => paneWorkspace.restoreHotExit(snapshot),
   onPreserved: (path) => errorBanner.show(tr("recovery.preserved", { path })),
   onPaused: (msg) => errorBanner.show(tr("recovery.paused", { msg })),
-  onError: showHotExitError,
+  onError: showSessionError,
 });
 function scheduleSaveSettings() {
-  settingsSaveScheduler.schedule();
+  settingsSession.schedule();
 }
 function saveSettingsNow(): void {
-  settingsSaveScheduler.saveNow();
+  settingsSession.saveNow();
 }
 if (import.meta.env.VITE_WDIO === "1") {
   window.addEventListener("rune:wdio-save-shutdown-layout", () => {
     void viewWindowHost?.prepareForShutdown()
-      .then(() => {
-        return commands.saveSettings(settingsSnapshot());
-      })
-      .then((result) => {
-        if (result?.status === "ok") document.documentElement.dataset.wdioShutdownSaved = "true";
-      });
+      .then(() => settingsSession.saveForShutdown())
+      .then((saved) => {
+        if (saved) document.documentElement.dataset.wdioShutdownSaved = "true";
+      }).catch(showSessionError);
   });
 }
 
@@ -1410,7 +1410,7 @@ async function restore(): Promise<void> {
     commands.loadSettings(),
     commands.loadHotExit(),
   ]);
-  const s = res.status === "ok" ? res.data : { theme: null, lastFolder: null, openTabs: [], locale: null, editorWidth: null, editorMode: null, sidebarWidth: null, layout: null, workbenchLayout: null, viewWindowLayout: null, namedLayouts: null, activeNamedLayout: null, focusMode: null, typewriterMode: null, paneLayout: null, uiScale: null, editorFontScale: null };
+  const s: Partial<Settings> = res.status === "ok" ? res.data.settings : {};
   const startupTheme = s.theme === "light" || s.theme === "dark" ? s.theme : (prefersDark() ? "dark" : "light");
   document.documentElement.setAttribute("data-theme", startupTheme);
   void commands.setWindowTheme(startupTheme).then((r) => { if (r.status === "error") console.warn(r.error); });
@@ -1445,8 +1445,9 @@ async function restore(): Promise<void> {
   layoutModeControl?.relabel();
   void commands.setMenuLabels(menuLabels()).then((r) => { if (r.status === "error") console.warn(r.error); });
 
+  settingsSession.start(res);
   if (s.lastFolder) { await loadFolder(s.lastFolder).catch(() => {}); }
-  await paneWorkspace.restore(normalizePaneWorkspaceSnapshot(s.paneLayout, s.openTabs));
+  await paneWorkspace.restore(normalizePaneWorkspaceSnapshot(s.paneLayout, s.openTabs ?? []));
   let loadedRestoredFolder = false;
   if (!currentFolder) {
     const firstRestoredPath = paneWorkspace.snapshot().panes.flatMap((pane) => pane.openTabs)[0];
@@ -1459,7 +1460,7 @@ async function restore(): Promise<void> {
     }
   }
   const recovered = await hotExitStore.start(recoveryResult);
-  workspaceRestored = true;
+  session.markRestored();
   if (recovered && import.meta.env.VITE_WDIO === "1") document.documentElement.dataset.wdioHotExitRecovered = "true";
   if (!activePane().activeTabId()) newDoc();
   syncActiveUI();
@@ -1717,10 +1718,20 @@ paneWorkspace = createPaneWorkspace({
   canCloseDirtyTab: () => confirm(tr("confirm.closeDirty")),
 });
 bindNativeFileDrop();
-let workspaceRestored = false;
+const session = createSessionLifecycle({
+  panes: paneWorkspace,
+  revision: () => editRevision,
+  recovery: hotExitStore,
+  windows: () => viewWindowHost,
+  confirmDiscard: () => confirmDialog(tr("confirm.closeDirty"), { title: "Rune", kind: "warning" }),
+  setInert: (value) => { editorRoot.inert = value; },
+  saveSettings: settingsSession.saveForShutdown,
+  destroy: () => getCurrentWebviewWindow().destroy(),
+  showError: (error) => errorBanner.show(error instanceof Error ? error.message : String(error)),
+});
 void restore().then(
   () => {
-    settingsSaveScheduler.enable();
+    settingsSession.enable();
     if (import.meta.env.VITE_WDIO === "1") {
       Object.assign(window, {
         __RUNE_EDITOR_TEST__: {
@@ -1740,61 +1751,13 @@ void restore().then(
     }
   },
   (error) => {
-    settingsSaveScheduler.enable(false);
+    settingsSession.enable(false);
     throw error;
   },
 );
 
-let mainClosePending = false;
-async function closeMainWindow(event: { preventDefault(): void }): Promise<void> {
-  if (!mainClosePending && !workspaceRestored && !paneWorkspace.hasDirtyTabs()) return;
-  event.preventDefault();
-  if (mainClosePending) return;
-  mainClosePending = true;
-  const restoredAtClose = workspaceRestored;
-  try {
-    await paneWorkspace.flushSaves();
-    const approvedRevision = editRevision;
-    const checkEdits = () => {
-      if (editRevision !== approvedRevision) throw new Error(tr("error.closeEdited"));
-    };
-    if (paneWorkspace.hasDirtyTabs()
-      && !(await confirmDialog(tr("confirm.closeDirty"), { title: "Rune", kind: "warning" }))) {
-      mainClosePending = false;
-      viewWindowHost?.cancelShutdown();
-      return;
-    }
-    checkEdits();
-    editorRoot.inert = true;
-    if (restoredAtClose) {
-      await viewWindowHost?.prepareForShutdown();
-      const saved = await commands.saveSettings(settingsSnapshot());
-      if (saved.status === "error") throw new Error(saved.error);
-      checkEdits();
-      await hotExitStore.discard();
-      checkEdits();
-    }
-    await getCurrentWebviewWindow().destroy();
-  } catch (error) {
-    editorRoot.inert = false;
-    mainClosePending = false;
-    viewWindowHost?.cancelShutdown();
-    errorBanner.show(error instanceof Error ? error.message : String(error));
-    hotExitStore.schedule();
-    await hotExitStore.flush().catch(showHotExitError);
-  }
-}
-if (isTauri()) void getCurrentWebviewWindow().onCloseRequested(closeMainWindow);
-
-window.addEventListener("blur", () => {
-  if (mainClosePending) return;
-  void (async () => {
-    await paneWorkspace.flushSaves();
-    if (mainClosePending) return;
-    hotExitStore.schedule();
-    await hotExitStore.flush().catch(showHotExitError);
-  })();
-});
+if (isTauri()) void getCurrentWebviewWindow().onCloseRequested(session.close);
+window.addEventListener("blur", session.blur);
 window.addEventListener("resize", () => applySplitRatio(currentSplitRatio(), false));
 window.addEventListener("keydown", (e) => {
   if (e.key === "F1") { e.preventDefault(); helpPanel.toggle(); return; }

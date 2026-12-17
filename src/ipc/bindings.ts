@@ -6,6 +6,7 @@ export type Result<T> =
   | { status: "error"; error: string };
 
 export interface StoredRecovery { revision: string; snapshot: unknown; }
+export interface StoredSettings { settings: Settings; revision: string | null; preservedPath: string | null; }
 export interface FileNode { name: string; path: string; isDir: boolean; children: FileNode[]; }
 export interface LayoutSettings { sidebarWidth: number | null; outlineHeight: number | null; splitRatio: number | null; }
 export type PaneLayoutNode =
@@ -65,8 +66,9 @@ export const commands = {
   saveAsset: (docPath: string, bytes: number[], ext: string) =>
     call<string>("save_asset", { docPath, bytes, ext }),
   listDir: (path: string) => call<FileNode[]>("list_dir", { path }),
-  loadSettings: () => call<Settings>("load_settings", {}),
-  saveSettings: (settings: Settings) => call<null>("save_settings", { settings }),
+  loadSettings: () => call<StoredSettings>("load_settings", {}),
+  saveSettings: (settings: Settings, revision: string | null) =>
+    call<string | null>("save_settings", { settings, revision }),
   loadHotExit: () => call<StoredRecovery | null>("load_hot_exit", {}),
   preserveHotExit: (revision: string) => call<string>("preserve_hot_exit", { revision }),
   saveHotExit: (snapshot: HotExitSnapshot, revision: string | null) =>

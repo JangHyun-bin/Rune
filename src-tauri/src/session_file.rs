@@ -5,8 +5,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
-// 같은 app에서 실행 중인 저장과 삭제는 확인한 복구본만 교체.
-static RECOVERY_LOCK: Mutex<()> = Mutex::new(());
+// 같은 app에서 실행 중인 저장과 삭제는 확인한 session file만 교체.
+static SESSION_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Serialize)]
 pub struct StoredSnapshot {
@@ -24,12 +24,12 @@ fn revision(bytes: &[u8]) -> String {
 fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_file() => {
-            return Err(format!("Not a recovery file: {}", path.display()))
+            return Err(format!("Not a session file: {}", path.display()))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(format!(
-                "Inspect recovery file '{}' failed: {error}",
+                "Inspect session file '{}' failed: {error}",
                 path.display()
             ))
         }
@@ -37,7 +37,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
     std::fs::read(path)
         .map(Some)
-        .map_err(|error| format!("Read recovery file '{}' failed: {error}", path.display()))
+        .map_err(|error| format!("Read session file '{}' failed: {error}", path.display()))
 }
 
 pub fn load(path: &Path) -> Result<Option<StoredSnapshot>, String> {
@@ -51,7 +51,7 @@ fn checked_read(path: &Path, expected: Option<&str>) -> Result<Option<Vec<u8>>, 
     let bytes = read(path)?;
     if bytes.as_deref().map(revision).as_deref() != expected {
         return Err(format!(
-            "Recovery file changed since startup or last save: {}",
+            "Session file changed since startup or last save: {}",
             path.display()
         ));
     }
@@ -59,49 +59,69 @@ fn checked_read(path: &Path, expected: Option<&str>) -> Result<Option<Vec<u8>>, 
 }
 
 // 복구 원본을 건드리기 전에 해석할 수 없는 bytes를 별도 file로 보존.
-pub fn preserve(path: &Path, expected: &str) -> Result<String, String> {
-    let _guard = RECOVERY_LOCK.lock().map_err(|error| error.to_string())?;
-    let bytes = checked_read(path, Some(expected))?.ok_or("Missing recovery file")?;
-    let parent = path.parent().ok_or("Missing recovery directory")?;
+pub fn preserve(path: &Path, expected: &str, prefix: &str) -> Result<String, String> {
+    let _guard = SESSION_LOCK.lock().map_err(|error| error.to_string())?;
+    let bytes = checked_read(path, Some(expected))?.ok_or("Missing session file")?;
+    let parent = path.parent().ok_or("Missing session directory")?;
     let mut copy = tempfile::Builder::new()
-        .prefix("hot-exit-unrecognized-")
+        .prefix(prefix)
         .suffix(".json")
         .tempfile_in(parent)
-        .map_err(|error| format!("Create recovery backup failed: {error}"))?;
+        .map_err(|error| format!("Create session backup failed: {error}"))?;
     copy.write_all(&bytes)
         .and_then(|_| copy.as_file().sync_all())
-        .map_err(|error| format!("Write recovery backup failed: {error}"))?;
+        .map_err(|error| format!("Write session backup failed: {error}"))?;
     let (_, saved) = copy
         .keep()
-        .map_err(|error| format!("Keep recovery backup failed: {error}"))?;
+        .map_err(|error| format!("Keep session backup failed: {error}"))?;
     Ok(saved.to_string_lossy().into_owned())
 }
 
 pub fn save(path: &Path, snapshot: &Value, expected: Option<&str>) -> Result<String, String> {
+    let source = serde_json::to_vec(snapshot)
+        .map_err(|error| format!("serialize Hot Exit recovery failed: {error}"))?;
+    replace(path, &source, expected)?.ok_or_else(|| {
+        format!(
+            "Recovery file changed since startup or last save: {}",
+            path.display()
+        )
+    })
+}
+
+/// None means another writer won. Never replace unobserved session data.
+pub fn replace(
+    path: &Path,
+    source: &[u8],
+    expected: Option<&str>,
+) -> Result<Option<String>, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!(
-                "create Hot Exit directory failed '{}': {error}",
+                "create session directory failed '{}': {error}",
                 parent.display()
             )
         })?;
     }
-    let source = serde_json::to_vec(snapshot)
-        .map_err(|error| format!("serialize Hot Exit recovery failed: {error}"))?;
-    let temp = crate::fs_ops::stage_bytes(path, &source)?;
-    let _guard = RECOVERY_LOCK.lock().map_err(|error| error.to_string())?;
-    checked_read(path, expected)?;
+    let temp = crate::fs_ops::stage_bytes(path, source)?;
+    let _guard = SESSION_LOCK.lock().map_err(|error| error.to_string())?;
+    if read(path)?.as_deref().map(revision).as_deref() != expected {
+        return Ok(None);
+    }
     if expected.is_none() {
-        temp.persist_noclobber(path)
-            .map_err(|error| format!("Create recovery file failed: {error}"))?;
+        if let Err(error) = temp.persist_noclobber(path) {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                return Ok(None);
+            }
+            return Err(format!("Create session file failed: {error}"));
+        }
     } else {
         crate::fs_ops::commit_temp(path, temp)?;
     }
-    Ok(revision(&source))
+    Ok(Some(revision(source)))
 }
 
 pub fn clear(path: &Path, expected: &str) -> Result<bool, String> {
-    let _guard = RECOVERY_LOCK.lock().map_err(|error| error.to_string())?;
+    let _guard = SESSION_LOCK.lock().map_err(|error| error.to_string())?;
     let Some(bytes) = read(path)? else {
         return Ok(true);
     };
@@ -151,7 +171,7 @@ mod tests {
         ] {
             std::fs::write(&p, bytes).unwrap();
             let loaded = load(&p).unwrap().unwrap();
-            let copy = preserve(&p, &loaded.revision).unwrap();
+            let copy = preserve(&p, &loaded.revision, "hot-exit-unrecognized-").unwrap();
             assert_eq!(std::fs::read(&p).unwrap(), bytes);
             let next = save(&p, &json!({"draft":"new"}), Some(&loaded.revision)).unwrap();
             assert!(clear(&p, &next).unwrap());
@@ -165,7 +185,7 @@ mod tests {
         let p = dir.path().join("hot-exit.json");
         let old = save(&p, &json!({"v":1}), None).unwrap();
         std::fs::write(&p, "other process").unwrap();
-        assert!(preserve(&p, &old).is_err());
+        assert!(preserve(&p, &old, "hot-exit-unrecognized-").is_err());
         assert!(save(&p, &json!({}), Some(&old)).is_err());
         assert!(save(&p, &json!({}), None).is_err());
         assert!(!clear(&p, &old).unwrap());

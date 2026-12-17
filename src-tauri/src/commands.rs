@@ -146,37 +146,43 @@ fn hot_exit_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 }
 
 #[tauri::command]
-pub fn load_settings(app: AppHandle) -> Result<crate::settings::Settings, String> {
-    Ok(crate::settings::load(&settings_path(&app)?))
+pub async fn load_settings(app: AppHandle) -> Result<crate::settings::StoredSettings, String> {
+    let path = settings_path(&app)?;
+    run_blocking(move || crate::settings::load(&path)).await
 }
 
 #[tauri::command]
-pub fn save_settings(app: AppHandle, settings: crate::settings::Settings) -> Result<(), String> {
-    crate::settings::save(&settings_path(&app)?, &settings)
+pub async fn save_settings(
+    app: AppHandle,
+    settings: crate::settings::Settings,
+    revision: Option<String>,
+) -> Result<Option<String>, String> {
+    let path = settings_path(&app)?;
+    run_blocking(move || crate::settings::save(&path, &settings, revision.as_deref())).await
 }
 
 #[tauri::command]
-pub async fn load_hot_exit(app: AppHandle) -> Result<Option<crate::hot_exit::StoredSnapshot>, String> {
+pub async fn load_hot_exit(app: AppHandle) -> Result<Option<crate::session_file::StoredSnapshot>, String> {
     let path = hot_exit_path(&app)?;
-    run_blocking(move || crate::hot_exit::load(&path)).await
+    run_blocking(move || crate::session_file::load(&path)).await
 }
 
 #[tauri::command]
 pub async fn preserve_hot_exit(app: AppHandle, revision: String) -> Result<String, String> {
     let path = hot_exit_path(&app)?;
-    run_blocking(move || crate::hot_exit::preserve(&path, &revision)).await
+    run_blocking(move || crate::session_file::preserve(&path, &revision, "hot-exit-unrecognized-")).await
 }
 
 #[tauri::command]
 pub async fn save_hot_exit(app: AppHandle, snapshot: serde_json::Value, revision: Option<String>) -> Result<String, String> {
     let path = hot_exit_path(&app)?;
-    run_blocking(move || crate::hot_exit::save(&path, &snapshot, revision.as_deref())).await
+    run_blocking(move || crate::session_file::save(&path, &snapshot, revision.as_deref())).await
 }
 
 #[tauri::command]
 pub async fn clear_hot_exit(app: AppHandle, revision: String) -> Result<bool, String> {
     let path = hot_exit_path(&app)?;
-    run_blocking(move || crate::hot_exit::clear(&path, &revision)).await
+    run_blocking(move || crate::session_file::clear(&path, &revision)).await
 }
 
 #[tauri::command]
