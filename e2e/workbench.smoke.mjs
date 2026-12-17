@@ -110,11 +110,22 @@ describe("native Workbench release smoke", () => {
 
     if (singleSessionDocking) {
       await $('html[data-wdio-docking-release-gate-ready="true"]').waitForExist();
+      // GTK may finish the initial window move after WebDriver reports the
+      // WebView. Place it clear of Panel before measuring either endpoint.
+      await browser.execute(async () => {
+        const { window: windows, dpi } = window.__TAURI__;
+        await windows.getCurrentWindow().setPosition(new dpi.PhysicalPosition(870, 110));
+      });
+      await browser.waitUntil(async () => {
+        const { innerOrigin } = await browser.execute(() => window.__RUNE_DOCKING_RELEASE_GATE__.metrics());
+        return Math.abs(innerOrigin.x - 870) < 24 && Math.abs(innerOrigin.y - 110) < 64;
+      }, { timeoutMsg: "Detached window did not finish moving" });
+      await browser.pause(500);
       await browser.switchToWindow(main);
       await browser.execute(() => window.__RUNE_DOCKING_RELEASE_GATE__.preparePanel());
       const target = await physicalPoint('.view-group[data-container-id="panel"]', 0.7, 0.5);
       await browser.switchToWindow(detachedHandle);
-      const source = await physicalPoint('.detached-view-tabs [data-view-id="outline"]', 0.5, 0.9);
+      const source = await physicalPoint('.detached-view-tabs [data-view-id="outline"]');
       console.log(`CROSS_WINDOW_POINTER ${JSON.stringify({ source, target })}`);
       nativePointerDrag(source.point, target.point, source.metrics.scaleFactor, {
         linuxWindowTitle: "^Rune",

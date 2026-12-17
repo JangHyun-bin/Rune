@@ -16,9 +16,10 @@ case "$1" in
   storage|checkout|stress) node e2e/run-desktop.mjs "$1" ;;
   ime)
     export GTK_IM_MODULE=ibus XMODIFIERS=@im=ibus
+    gsettings set org.freedesktop.ibus.engine.hangul initial-input-mode 'hangul'
+    gsettings set org.freedesktop.ibus.engine.hangul disable-latin-mode true
     ibus-daemon -drx
     for i in {1..30}; do ibus list-engine 2>/dev/null | grep -i hangul && break; sleep .3; done
-    gsettings list-recursively org.freedesktop.ibus.engine.hangul
     ibus engine hangul
     node e2e/run-desktop.mjs ime ;;
   docking) npm run test:e2e:workbench:linux ;;
