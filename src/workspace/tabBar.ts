@@ -49,7 +49,7 @@ export function mountTabBar(
         // Mouse-based, not HTML5 draggable: Windows requires dragDropEnabled:false
         // in tauri.conf.json for native HTML5 drag-and-drop to fire at all, and this
         // app can't set that without breaking OS file drag-in (see fileDrop.ts). See
-        // main.ts's mousemove/mouseup handling for the rest of the drag session.
+        // editorDrop.ts's mousemove/mouseup handling for the rest of the drag session.
         tab.addEventListener("mousedown", (event) => {
           const mouseEvent = event as MouseEvent;
           if (mouseEvent.button !== 0) return;
@@ -57,7 +57,7 @@ export function mountTabBar(
           // Belt-and-suspenders alongside styles.css's user-select/-webkit-user-drag:
           // none — without this, WebKit (macOS) can start an implicit native
           // text-selection-drag on the label text that hijacks the pointer session
-          // before main.ts's window "mouseup" ever fires.
+          // before editorDrop.ts's window "mouseup" ever fires.
           event.preventDefault();
           handlers.onTabDragStart?.({
             paneId,

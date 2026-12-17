@@ -111,7 +111,7 @@ describe("tab bar", () => {
     // Windows requires dragDropEnabled:false (tauri.conf.json) for native HTML5
     // drag-and-drop to fire at all, which this app can't set without breaking
     // OS file drag-in (see fileDrop.ts). Tab dragging is mouse-event-based
-    // instead (mousedown here; see main.ts's mousemove/mouseup handling).
+    // instead (mousedown here; see editorDrop.ts's mousemove/mouseup handling).
     vi.stubGlobal("document", createTestDocument());
     const host = document.createElement("div");
     const state = openOrFocus(emptyTabs(), "/w/a.md", "A");
