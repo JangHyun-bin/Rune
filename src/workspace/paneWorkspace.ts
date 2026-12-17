@@ -431,8 +431,9 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
         const tab = pane.fileTab(path)!;
         const key = pathKey(path);
         const other = result.get(key);
-        const conflict = tab.externalText !== undefined || (other !== undefined && other !== tab.currentText);
-        result.set(key, conflict ? null : tab.currentText);
+        const text = tab.currentText.toString();
+        const conflict = tab.externalText !== undefined || (other !== undefined && other !== text);
+        result.set(key, conflict ? null : text);
       }
     }
     return result;

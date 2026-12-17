@@ -1,9 +1,10 @@
+import type { EditorText } from "./editor";
 import { renderBody } from "../export/render";
 
 export interface SplitPreview {
   element: HTMLElement;
   bindSourceScroller(sourceScroller: HTMLElement): void;
-  update(markdown: string): void;
+  update(markdown: EditorText): void;
   destroy(): void;
 }
 
@@ -54,12 +55,12 @@ export function mountSplitPreview(parent: HTMLElement): SplitPreview {
     syncScroll(source, element);
   }
 
-  function update(markdown: string): void {
+  function update(markdown: EditorText): void {
     if (timer !== undefined) window.clearTimeout(timer);
     const id = ++seq;
     timer = window.setTimeout(() => {
       timer = undefined;
-      void renderBody(markdown).then((html) => {
+      void renderBody(markdown.toString()).then((html) => {
         if (id === seq) {
           element.innerHTML = html;
           if (sourceScroller) syncScroll(sourceScroller, element);

@@ -1,7 +1,7 @@
 import type { EditorState, Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { PathChangePlan } from "../ipc/bindings";
-import { editorState, createEditorView, type EditorMode } from "../editor/editor";
+import { editorState, createEditorView, type EditorMode, type EditorText } from "../editor/editor";
 import { mountSplitPreview, type SplitPreview } from "../editor/splitPreview";
 import { pathKey, samePath } from "./paths";
 import { mountTabBar, type TabDragPayload } from "./tabBar";
@@ -150,7 +150,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   }
 
   function activeText(): string {
-    return view?.state.doc.toString() ?? activeTab(tabs)?.currentText ?? "";
+    return view?.state.doc.toString() ?? activeTab(tabs)?.currentText.toString() ?? "";
   }
 
   function activeDirty(): boolean {
@@ -217,8 +217,8 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     if (splitPreview && view) splitPreview.bindSourceScroller(view.scrollDOM);
   }
 
-  function syncSplitPreview(text = activeText()): void {
-    splitPreview?.update(text);
+  function syncSplitPreview(text?: EditorText): void {
+    splitPreview?.update(text ?? activeText());
   }
 
   function applySplitLayout(): void {
@@ -334,7 +334,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
 
     let state = states.get(tab.id);
     if (!state) {
-      state = createState(tab.currentText);
+      state = createState(tab.currentText.toString());
       states.set(tab.id, state);
     }
     view.setState(state);
@@ -343,7 +343,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     renderTabs();
   }
 
-  function onChange(text: string): void {
+  function onChange(text: EditorText): void {
     const activeId = tabs.activeId;
     if (!activeId) return;
     const wasDirty = activeDirty();
@@ -460,7 +460,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   function acceptTab(tab: Tab, state?: EditorState): boolean {
     if (!tab.path || fileTab(tab.path) || saveAsTargets.has(pathKey(tab.path))) return false;
     stashActiveState();
-    const nextState = createState(state ?? tab.currentText, tab.id, tab.path);
+    const nextState = createState(state ?? tab.currentText.toString(), tab.id, tab.path);
     if (hasOnlyCleanUntitledTab()) {
       states.delete(tabs.tabs[0].id);
       tabs = emptyTabs();
@@ -515,7 +515,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
       .map((tab) => ({
         path: tab.path,
         savedText: tab.savedText,
-        currentText: tab.currentText,
+        currentText: tab.currentText.toString(),
         active: tab.id === tabs.activeId,
       }));
     return dirtyTabs.length > 0 ? { id, tabs: dirtyTabs } : null;
@@ -563,7 +563,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
       const prior = tab.path ? fileTab(tab.path) : undefined;
       if (prior && tabDirty(prior)) {
         // 복구할 pane이 없어 같은 pane으로 모인 경우 먼저 복구한 원고를 보존.
-        recoveredId = prior.currentText === tab.currentText
+        recoveredId = prior.currentText.toString() === tab.currentText
           ? prior.id : restoreRecoveredUntitled(tab.currentText);
       } else if (resolved.kind === "file") {
         recoveredId = restoreFileContents(resolved.path, resolved.savedText, resolved.currentText);
@@ -602,20 +602,21 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   function acceptDisk(tab: Tab, disk: string | null, reason: "watch" | "reload" | "refused" = "watch"): void {
     const reload = reason === "reload";
     if (disk === tab.savedText && tab.externalText === undefined && !reload) return;
-    const conflict = disk === null || (!reload && disk !== tab.currentText && disk !== tab.savedText
+    const local = tab.currentText.toString();
+    const conflict = disk === null || (!reload && disk !== local && disk !== tab.savedText
       && (reason === "refused" || tabDirty(tab)));
-    const text = conflict || (!reload && disk === tab.savedText) ? tab.currentText : disk;
+    const text = conflict || (!reload && disk === tab.savedText) ? local : disk;
     const next: Tab = {
       ...tab,
       savedText: conflict ? tab.savedText : disk,
       currentText: text,
       externalText: conflict ? disk : undefined,
     };
-    if (next.externalText === tab.externalText && text === tab.currentText && next.savedText === tab.savedText) return;
+    if (next.externalText === tab.externalText && text === local && next.savedText === tab.savedText) return;
     replaceTab(next);
     if (conflict || !tabDirty(next)) clearAutosave(tab.id);
     else scheduleAutosave(tab.id);
-    if (text !== tab.currentText) {
+    if (text !== local) {
       states.delete(tab.id);
       if (tabs.activeId === tab.id) showActive();
     }
@@ -663,7 +664,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
       const tab = tabs.tabs.find((candidate) => candidate.id === tabId);
       if (!tab?.path || !tabDirty(tab) || (tab.externalText !== undefined && !keep)) return;
       const path = tab.path;
-      const text = tab.currentText;
+      const text = tab.currentText.toString();
       const expected = tab.externalText !== undefined ? tab.externalText : tab.savedText;
       keep = false;
       replaceTab({ ...tab, pendingText: text });
@@ -693,7 +694,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
       replaceTab({ ...next, savedText: text, externalText: undefined });
       renderTabs();
       options.onDirtyChange(id);
-      if (next.currentText === text) options.onRequestSaveSettings();
+      if (next.currentText.toString() === text) options.onRequestSaveSettings();
     }
   }
 
@@ -722,7 +723,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     const writing = enqueueTabSave<CommandResult<null> | CommandError | null>(tab.id, async () => {
       const before = tabs.tabs.find((item) => item.id === tab.id);
       if (!before || before.path !== tab.path) return null;
-      const text = before.currentText;
+      const text = before.currentText.toString();
       const result = await options.writeFileIfUnchanged(path, expectedContents, text);
       if (result.status === "error") return result;
       if (!result.data) return { status: "error", error: "Destination changed during Save As" };
@@ -788,7 +789,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   }
 
   rebuildEditorLayout();
-  const initialText = activeTab(tabs)?.currentText ?? "";
+  const initialText = activeTab(tabs)?.currentText.toString() ?? "";
   view = createEditorView(sourceHost, createState(initialText));
   view.dom.addEventListener("focusin", () => options.onActiveChange(id));
   if (tabs.activeId) states.set(tabs.activeId, view.state);

@@ -1,8 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
 import { undoDepth } from "@codemirror/commands";
-import { editorFileText, editorState } from "./editor";
+import { editorFileSnapshot, editorFileText, editorState } from "./editor";
 
 describe("editor state transfer", () => {
+  it("captures the old revision before a later edit and serializes its CRLF text once", () => {
+    const state = editorState("one\r\ntwo\r\n", vi.fn(), [], "source");
+    const read = vi.spyOn(state.doc, "sliceString");
+    const snapshot = editorFileSnapshot(state);
+    expect(snapshot.length).toBe(10);
+    expect(read).not.toHaveBeenCalled();
+    const later = state.update({ changes: { from: 0, insert: "new " } }).state;
+    read.mockClear();
+    expect(snapshot.toString()).toBe("one\r\ntwo\r\n");
+    expect(snapshot.toString()).toBe("one\r\ntwo\r\n");
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(editorFileText(later)).toBe("new one\r\ntwo\r\n");
+  });
+
   it.each(["\n", "\r\n", "\r"])("preserves %j line endings across editing and transfer", (eol) => {
     const state = editorState(`one${eol}two${eol}`, vi.fn(), [], "source");
     expect(state.doc.line(2).from).toBe(4);

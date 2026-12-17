@@ -1,10 +1,11 @@
+import type { EditorText } from "../editor/editor";
 import { samePath } from "./paths";
 
 export interface Tab {
   id: string;
   path: string | null;
   savedText: string;
-  currentText: string;
+  currentText: EditorText;
   pendingText?: string;
   // undefined면 충돌 없음. null이면 원본이 사라졌거나 읽을 수 없는 상태.
   externalText?: string | null;
@@ -21,8 +22,9 @@ export function duplicateTab(tab: Tab): Tab {
 export function emptyTabs(): TabsState { return { tabs: [], activeId: null }; }
 export function activeTab(s: TabsState): Tab | null { return s.tabs.find((t) => t.id === s.activeId) ?? null; }
 export function tabDirty(t: Tab): boolean {
-  return t.currentText !== t.savedText || t.externalText !== undefined
-    || (t.pendingText !== undefined && t.pendingText !== t.currentText);
+  return t.externalText !== undefined || t.currentText.length !== t.savedText.length
+    || (t.pendingText !== undefined && t.pendingText !== t.savedText)
+    || t.currentText.toString() !== t.savedText;
 }
 
 export function openOrFocus(s: TabsState, path: string, text: string): TabsState {
@@ -39,7 +41,7 @@ export function newUntitled(s: TabsState): TabsState {
 
 export function setActive(s: TabsState, id: string): TabsState { return { ...s, activeId: id }; }
 
-export function updateActiveText(s: TabsState, text: string): TabsState {
+export function updateActiveText(s: TabsState, text: EditorText): TabsState {
   return { ...s, tabs: s.tabs.map((t) => (t.id === s.activeId ? { ...t, currentText: text } : t)) };
 }
 

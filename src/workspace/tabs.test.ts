@@ -1,7 +1,18 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { emptyTabs, openOrFocus, newUntitled, activeTab, updateActiveText, markActiveSaved, closeTab, tabDirty } from "./tabs";
 
 describe("tabs model", () => {
+  it("only serializes a draft for a length tie and keeps undo dirty during a different write", () => {
+    const base = openOrFocus(emptyTabs(), "/a.md", "one");
+    const toString = vi.fn(() => "edit");
+    const changed = updateActiveText(base, { length: 4, toString });
+    expect(tabDirty(activeTab(changed)!)).toBe(true);
+    expect(toString).not.toHaveBeenCalled();
+    const equalLength = updateActiveText(base, { length: 3, toString: () => "two" });
+    expect(tabDirty(activeTab(equalLength)!)).toBe(true);
+    expect(tabDirty({ ...activeTab(base)!, pendingText: "two" })).toBe(true);
+    expect(tabDirty({ ...activeTab(base)!, pendingText: "one" })).toBe(false);
+  });
   it("openOrFocus adds and activates a tab", () => {
     const s = openOrFocus(emptyTabs(), "/a.md", "A");
     expect(s.tabs.length).toBe(1);
