@@ -1,9 +1,10 @@
+import { previewDecorations } from "./previewDecorations";
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, type Extension, RangeSetBuilder, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import { type EditorState, type Extension, RangeSetBuilder } from "@codemirror/state";
+import { Decoration, type DecorationSet, type EditorView, WidgetType } from "@codemirror/view";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getDocDir as defaultGetDocDir } from "./docContext";
-import { makePreviewWidgetInert, selectionInsideSource } from "./previewWidget";
+import { makePreviewWidgetInert } from "./previewWidget";
 
 export type ImageDocProvider = () => string | null;
 
@@ -69,7 +70,6 @@ function build(state: EditorState, options: ImagePreviewOptions): DecorationSet 
   syntaxTree(state).iterate({
     enter: (node) => {
       if (node.name !== "Image") return;
-      if (selectionInsideSource(state, node.from, node.to)) return;
       const url = urlFromImageNode(state, node.from, node.to);
       if (!url) return;
       const altM = /!\[([^\]]*)\]/.exec(state.doc.sliceString(node.from, node.to));
@@ -81,12 +81,5 @@ function build(state: EditorState, options: ImagePreviewOptions): DecorationSet 
 }
 
 export function imagePreview(options: ImagePreviewOptions = {}): Extension {
-  return StateField.define<DecorationSet>({
-    create: (s) => build(s, options),
-    update: (d, tr) => (tr.docChanged || tr.selection ? build(tr.state, options) : d),
-    provide: (f) => [
-      EditorView.decorations.from(f),
-      EditorView.atomicRanges.of((view) => view.state.field(f)),
-    ],
-  });
+  return previewDecorations((state) => build(state, options), true);
 }

@@ -1,9 +1,10 @@
 import katex from "katex";
-import { type EditorState, type Extension, RangeSetBuilder, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
+import { type EditorState, type Extension, type Range, StateField } from "@codemirror/state";
+import { Decoration, type DecorationSet, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { isInlineMath } from "./mathSpan";
-import { makePreviewWidgetInert, selectionInsideSource } from "./previewWidget";
+import { previewDecorations } from "./previewDecorations";
+import { makePreviewWidgetInert } from "./previewWidget";
 
 class MathWidget extends WidgetType {
   constructor(readonly tex: string, readonly block: boolean) { super(); }
@@ -24,54 +25,91 @@ class MathWidget extends WidgetType {
 const BLOCK_RE = /\$\$([^$]+?)\$\$/g;
 const INLINE_RE = /(?<!\$)\$([^$\n]+?)\$(?!\$)/g;
 
-function codeRanges(state: EditorState): { from: number; to: number }[] {
-  const ranges: { from: number; to: number }[] = [];
+interface FormulaIndex {
+  formulas: DecorationSet;
+  hasDoubleDollar: boolean;
+}
+
+function scan(text: string, offset: number): Range<Decoration>[] {
+  const result: Range<Decoration>[] = [];
+  for (const pattern of [BLOCK_RE, INLINE_RE]) {
+    const block = pattern === BLOCK_RE;
+    for (const match of text.matchAll(pattern)) {
+      if (!block && !isInlineMath(match[1])) continue;
+      const from = offset + match.index!;
+      const widget = new MathWidget(match[1].trim(), block);
+      result.push(Decoration.replace({ widget, block }).range(from, from + match[0].length));
+    }
+  }
+  return result;
+}
+
+function indexFormulas(state: EditorState): FormulaIndex {
+  const text = state.doc.toString();
+  return { formulas: Decoration.set(scan(text, 0), true), hasDoubleDollar: text.includes("$$") };
+}
+
+const formulaIndex = StateField.define<FormulaIndex>({
+  create: indexFormulas,
+  update(value, tr) {
+    if (!tr.docChanged) return value;
+    let first = tr.newDoc.length, last = 0;
+    tr.changes.iterChangedRanges((_from, _to, start, end) => {
+      first = Math.min(first, start);
+      last = Math.max(last, end);
+    });
+    const from = tr.newDoc.lineAt(first).from;
+    const to = tr.newDoc.lineAt(last).to;
+    const text = tr.newDoc.sliceString(from, to);
+    const mapped = value.formulas.map(tr.changes);
+    if (value.hasDoubleDollar || text.includes("$$")) {
+      // A changed delimiter can pair with a distant line. Edits inside an
+      // existing display equation must update its rendered contents as well.
+      let rescan = text.includes("$");
+      tr.changes.iterChangedRanges((start, end) => {
+        const before = tr.startState.doc;
+        const left = before.lineAt(start).from, right = before.lineAt(end).to;
+        if (before.sliceString(left, right).includes("$")) rescan = true;
+        value.formulas.between(start, end, () => { rescan = true; });
+      });
+      return rescan ? indexFormulas(tr.state) : { ...value, formulas: mapped };
+    }
+    return {
+      formulas: mapped.update({
+        filterFrom: from, filterTo: to,
+        filter: (start, end) => end <= from || start >= to,
+        add: scan(text, from),
+      }),
+      hasDoubleDollar: false,
+    };
+  },
+});
+
+function outsideCode(state: EditorState): DecorationSet {
+  const { formulas } = state.field(formulaIndex);
+  if (!formulas.size) return formulas;
+  const code: { from: number; to: number }[] = [];
   syntaxTree(state).iterate({
-    enter: (n) => {
-      if (n.name === "InlineCode" || n.name === "FencedCode" || n.name === "CodeText") {
-        ranges.push({ from: n.from, to: n.to });
+    enter(node) {
+      if (node.name === "InlineCode" || node.name === "FencedCode" || node.name === "CodeBlock") {
+        code.push({ from: node.from, to: node.to });
+        return false;
       }
     },
   });
-  return ranges;
-}
-
-function inCode(ranges: { from: number; to: number }[], from: number, to: number): boolean {
-  return ranges.some((r) => from < r.to && to > r.from);
-}
-
-function build(state: EditorState): DecorationSet {
-  const text = state.doc.toString();
-  const code = codeRanges(state);
-  const found: { from: number; to: number; deco: Decoration }[] = [];
-  for (const m of text.matchAll(BLOCK_RE)) {
-    const from = m.index!, to = from + m[0].length;
-    if (inCode(code, from, to)) continue;
-    if (!selectionInsideSource(state, from, to)) {
-      found.push({ from, to, deco: Decoration.replace({ widget: new MathWidget(m[1].trim(), true), block: true }) });
+  if (!code.length) return formulas;
+  // RangeSet layers can be visited out of order, so binary-search code spans.
+  return formulas.update({ filter: (from, to) => {
+    let lo = 0, hi = code.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (code[mid].to <= from) lo = mid + 1;
+      else hi = mid;
     }
-  }
-  for (const m of text.matchAll(INLINE_RE)) {
-    const from = m.index!, to = from + m[0].length;
-    if (inCode(code, from, to)) continue;
-    if (!isInlineMath(m[1])) continue;
-    if (!selectionInsideSource(state, from, to)) {
-      found.push({ from, to, deco: Decoration.replace({ widget: new MathWidget(m[1].trim(), false) }) });
-    }
-  }
-  found.sort((a, b) => a.from - b.from);
-  const b = new RangeSetBuilder<Decoration>();
-  let last = -1;
-  for (const r of found) {
-    if (r.from >= last) { b.add(r.from, r.to, r.deco); last = r.to; }
-  }
-  return b.finish();
+    return lo === code.length || code[lo].from >= to;
+  } });
 }
 
 export function mathField(): Extension {
-  return StateField.define<DecorationSet>({
-    create: (state) => build(state),
-    update: (deco, tr) => (tr.docChanged || tr.selection ? build(tr.state) : deco),
-    provide: (f) => [EditorView.decorations.from(f), EditorView.atomicRanges.of((view) => view.state.field(f))],
-  });
+  return [formulaIndex, previewDecorations(outsideCode, true)];
 }

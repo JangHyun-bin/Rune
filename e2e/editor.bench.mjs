@@ -4,6 +4,7 @@ import { join } from "node:path";
 const state = process.env.RUNE_WDIO_STATE_DIR;
 const source = join(state, "Book", "chapter.md");
 const mode = process.env.RUNE_EDITOR_PHASE;
+const burst = process.env.RUNE_BENCH_CADENCE === "burst";
 function summary(values) {
   const sorted = values.slice().sort((a, b) => a - b);
   const pct = (q) => Number(sorted[Math.ceil(sorted.length * q) - 1].toFixed(2));
@@ -20,7 +21,7 @@ describe("editor benchmark", () => {
       window.__RUNE_EDITOR_TEST__.view().contentDOM.blur();
     });
     await browser.pause(700);
-    await browser.execute(() => {
+    await browser.execute((burst) => {
       if (window.runeBenchmarkRunning) return;
       window.runeBenchmarkRunning = true;
       async function measure() {
@@ -29,7 +30,7 @@ describe("editor benchmark", () => {
         const frame = () => {
           // A hidden WebKit window suspends requestAnimationFrame. Still measure
           // dispatch and skip intervals without two actual frame callbacks.
-          if (document.hidden) return null;
+          if (burst || document.hidden) return null;
           return new Promise((resolve) => {
             const timer = setTimeout(() => resolve(null), 1000);
             requestAnimationFrame(() => { clearTimeout(timer); resolve(performance.now()); });
@@ -62,7 +63,7 @@ describe("editor benchmark", () => {
         (data) => { window.runeBenchmarkResult = data; },
         (error) => { window.runeBenchmarkResult = { failure: String(error) + " " + error.stack }; },
       );
-    });
+    }, burst);
     const sample = await browser.waitUntil(() => browser.execute(() => window.runeBenchmarkResult ?? null),
       { interval: 500, timeout: 60_000, timeoutMsg: "No benchmark result" });
     if (sample.failure) throw Error(sample.failure);
@@ -70,6 +71,7 @@ describe("editor benchmark", () => {
       { timeout: 30_000, timeoutMsg: "Large manuscript did not autosave" });
     writeFileSync(join(state, "metrics.json"), JSON.stringify({
       bytes, lines: sample.lines, count: sample.dispatch.length, insertions: sample.insertions,
+      cadence: burst ? "burst" : "frame",
       dispatchMs: summary(sample.dispatch), selectionMs: summary(sample.selection),
       frames: sample.intervals.length, frameIntervalMs: sample.intervals.length ? summary(sample.intervals) : null,
     }));

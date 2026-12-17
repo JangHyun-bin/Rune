@@ -1,10 +1,10 @@
+import { previewDecorations } from "./previewDecorations";
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, type Extension, RangeSetBuilder, StateField } from "@codemirror/state";
+import { type EditorState, type Extension, RangeSetBuilder } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import {
   bindPreviewWidgetEdit,
   makePreviewWidgetInert,
-  selectionInsideSource,
   unwatchPreviewWidgetSize,
   watchPreviewWidgetSize,
 } from "./previewWidget";
@@ -45,7 +45,6 @@ function buildFor(state: EditorState, specs: BlockSpec[]): DecorationSet {
     enter: (node) => {
       for (const spec of specs) {
         if (spec.match(state, node.name, node.from, node.to)) {
-          if (selectionInsideSource(state, node.from, node.to)) return;
           const source = state.doc.sliceString(node.from, node.to);
           b.add(node.from, node.to, Decoration.replace({ widget: new BlockWidget(spec, source, node.from, node.to), block: true }));
           return;
@@ -58,9 +57,5 @@ function buildFor(state: EditorState, specs: BlockSpec[]): DecorationSet {
 
 /** 여러 BlockSpec을 하나의 StateField 확장으로. */
 export function blockWidgets(specs: BlockSpec[]): Extension {
-  return StateField.define<DecorationSet>({
-    create: (state) => buildFor(state, specs),
-    update: (deco, tr) => (tr.docChanged || tr.selection ? buildFor(tr.state, specs) : deco),
-    provide: (f) => EditorView.decorations.from(f),
-  });
+  return previewDecorations((state) => buildFor(state, specs));
 }
