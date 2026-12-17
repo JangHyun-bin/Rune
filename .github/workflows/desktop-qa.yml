@@ -81,6 +81,14 @@ jobs:
       - name: Tear off Outline, dock in Panel and restart
         if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
         run: dbus-run-session -- bash tools/linux-desktop.sh docking
+      - name: Exercise real checkout and mass replacement
+        if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
+        run: dbus-run-session -- bash tools/linux-desktop.sh checkout
+      - name: Sustain typing, tab switches and verified autosaves
+        if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
+        env:
+          RUNE_STRESS_SECONDS: ${{ github.ref_name == 'main' && '720' || '120' }}
+        run: dbus-run-session -- bash tools/linux-desktop.sh stress
       - name: Release the test filesystem
         if: always()
         run: |

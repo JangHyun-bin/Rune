@@ -38,7 +38,7 @@ export const config = {
   waitforTimeout: 15_000,
   connectionRetryTimeout: 90_000,
   connectionRetryCount: 2,
-  jasmineOpts: { defaultTimeoutInterval: 90_000 },
+  jasmineOpts: { defaultTimeoutInterval: process.env.RUNE_EDITOR_PHASE === "stress" ? 1_000_000 : 120_000 },
   beforeSession() {
     ownerDir = mkdtempSync(join(tmpdir(), "rune-driver-"));
     driver = spawn(join(homedir(), ".cargo", "bin", "tauri-driver"), [], {

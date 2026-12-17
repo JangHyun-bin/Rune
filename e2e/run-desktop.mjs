@@ -41,4 +41,16 @@ if (suite === "storage") {
     await launch("ime.smoke.mjs", suite);
     assert.equal(readFileSync(second, "utf8"), "second");
   });
+} else if (suite === "checkout") {
+  await withEditorFixture(async ({ source, launch }) => {
+    writeFileSync(source, "# Original");
+    await launch("workspace-git.smoke.mjs", suite);
+  });
+} else if (suite === "stress") {
+  await withEditorFixture(async ({ folder, settings, launch }) => {
+    const openTabs = Array.from({ length: 24 }, (_, i) => join(folder, i + ".md"));
+    openTabs.forEach((path, i) => writeFileSync(path, "# Chapter " + i + "\n" + "가나다 Rune **text**\n".repeat(1500)));
+    writeFileSync(settings, JSON.stringify({ locale: "en", editorMode: "preview", lastFolder: folder, openTabs }));
+    await launch("stress.smoke.mjs", suite);
+  });
 } else throw new Error("Unknown desktop suite " + suite);

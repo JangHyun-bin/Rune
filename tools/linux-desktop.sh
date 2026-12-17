@@ -13,7 +13,7 @@ for i in {1..40}; do
 done
 kill -0 "$wm" || { cat "$state/xfwm.log"; exit 1; }
 case "$1" in
-  storage) node e2e/run-desktop.mjs storage ;;
+  storage|checkout|stress) node e2e/run-desktop.mjs "$1" ;;
   ime)
     export GTK_IM_MODULE=ibus XMODIFIERS=@im=ibus
     ibus-daemon -drx
