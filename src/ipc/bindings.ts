@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { PublishingProfile } from "../project/project";
 import type { HotExitSnapshot } from "../workspace/hotExit";
 
 export type Result<T> =
@@ -61,8 +62,10 @@ export const commands = {
   publishProjectHtml: (workspaceRoot: string, path: string, contents: string, assets: PublishAsset[], protectedPaths: string[]) =>
     call<null>("publish_project_html", { workspaceRoot, path, contents, assets, protectedPaths }),
   pandocAvailable: () => call<boolean>("pandoc_available", {}),
-  publishProjectExternal: (workspaceRoot: string, path: string, contents: string, assets: PublishAsset[], protectedPaths: string[]) =>
-    call<null>("publish_project_external", { workspaceRoot, path, contents, assets, protectedPaths }),
+  publishProjectExternal: (
+    workspaceRoot: string, path: string, contents: string, assets: PublishAsset[], protectedPaths: string[],
+    wordLayout: Pick<PublishingProfile, "pageSize" | "margins"> | null,
+  ) => call<null>("publish_project_external", { workspaceRoot, path, contents, assets, protectedPaths, wordLayout }),
   saveAsset: (docPath: string, bytes: number[], ext: string) =>
     call<string>("save_asset", { docPath, bytes, ext }),
   listDir: (path: string) => call<FileNode[]>("list_dir", { path }),

@@ -12,6 +12,10 @@
   "text": ["첫 장", "123.45", "표본은 원고 세 편.", "code 안의 예제", "[@example]", "Results", "Workflow", "This note belongs to the second chapter."],
   "excluded": ["원고 전용 제목", "[!rune-cite-", "__RUNE_PROJECT_ASSET_", "[@han2025", "flowchart LR"],
   "image": "Rune%20sample.assets/doc-1/asset-1-cover%20A.png",
+  "wordSection": {
+    "pgSz": { "w": 11906, "h": 16838 },
+    "pgMar": { "top": 907, "right": 964, "bottom": 1020, "left": 1077 }
+  },
   "pdfPages": [
     ["Rune sample"],
     ["첫 장", "Results", "Workflow"],

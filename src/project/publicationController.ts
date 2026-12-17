@@ -116,8 +116,11 @@ export function createPublicationController(options: {
         if (!available.data) throw new Error(tr("project.pandocUnavailable"));
       }
       assertCurrent(root, request);
-      const publish = profile.format === "html" ? commands.publishProjectHtml : commands.publishProjectExternal;
-      const result = await publish(root, outputPath, contents, assets, protectedPaths);
+      const output = [root, outputPath, contents, assets, protectedPaths] as const;
+      const result = profile.format === "html"
+        ? await commands.publishProjectHtml(...output)
+        : await commands.publishProjectExternal(...output, profile.format === "docx"
+          ? { pageSize: profile.pageSize, margins: profile.margins } : null);
       if (result.status === "error") throw new Error(result.error);
       return true;
     } catch (error) {

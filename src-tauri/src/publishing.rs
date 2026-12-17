@@ -4,6 +4,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
+mod docx;
+pub use docx::WordLayout;
+
 pub fn pandoc_available() -> bool {
     Command::new("pandoc")
         .arg("--version")
@@ -17,11 +20,24 @@ pub fn publish_with_pandoc(
     html: &str,
     assets: &[PublishAsset],
     protected_paths: &[String],
+    word_layout: Option<WordLayout>,
 ) -> Result<(), String> {
-    publish_external_with(root, path, html, assets, protected_paths, run_pandoc)
+    publish_external_with(
+        root,
+        path,
+        html,
+        assets,
+        protected_paths,
+        |input, output, format| run_pandoc(input, output, format, word_layout),
+    )
 }
 
-fn run_pandoc(input: &Path, output: &Path, format: &str) -> Result<(), String> {
+fn run_pandoc(
+    input: &Path,
+    output: &Path,
+    format: &str,
+    word_layout: Option<WordLayout>,
+) -> Result<(), String> {
     let parent = input
         .parent()
         .ok_or("Pandoc input has no parent directory")?;
@@ -33,6 +49,10 @@ fn run_pandoc(input: &Path, output: &Path, format: &str) -> Result<(), String> {
         .arg(format!("--to={format}"));
     if format == "epub" {
         command.arg("--mathml");
+    } else if let Some(layout) = word_layout {
+        let reference = parent.join("reference.docx");
+        layout.write_reference(&reference)?;
+        command.arg("--reference-doc").arg(reference);
     }
     let filter = parent.join("publication.lua");
     fs::write(&filter, include_str!("publication.lua"))
@@ -314,7 +334,12 @@ mod tests {
 
         for format in ["docx", "epub"] {
             let output = workspace.path().join(format!("Book.{format}"));
-            publish_with_pandoc(workspace.path(), &output, html, &assets, &[]).unwrap();
+            let layout = serde_json::from_str(
+                r#"{"pageSize":"Letter","margins":{"top":12.7,"right":18,"bottom":15,"left":20}}"#,
+            )
+            .unwrap();
+            publish_with_pandoc(workspace.path(), &output, html, &assets, &[], Some(layout))
+                .unwrap();
             assert!(fs::metadata(&output).unwrap().len() > 0);
 
             let extracted = workspace.path().join(format!("{format}-media"));

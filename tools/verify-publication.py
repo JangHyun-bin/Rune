@@ -103,8 +103,10 @@ def check_print_layout(chrome, html):
             "--disable-extensions", "--no-pdf-header-footer", f"--user-data-dir={temp}/profile",
             f"--print-to-pdf={target}", html.resolve().as_uri(),
         ], check=True, timeout=60)
-        pdf.write_bytes(target.read_bytes())
-    data = subprocess.check_output(["pdftotext", "-bbox", str(pdf), "-"], timeout=30)
+        data = subprocess.check_output(["pdftotext", "-bbox", str(target), "-"], timeout=30)
+        if os.environ.get("RUNE_GOLDEN_REPORT_DIR") and not pdf.exists():
+            with pdf.open("xb") as report:
+                report.write(target.read_bytes())
     pages = ET.fromstring(data).findall(".//{*}page")
     check(len(pages) == len(GOLDEN["pdfPages"]), f"Unexpected PDF page count {len(pages)}")
     text = []
@@ -143,6 +145,13 @@ def check_docx(path):
         check_archive(archive, ET.fromstring(archive.read("docProps/core.xml")))
         doc = ET.fromstring(archive.read("word/document.xml"))
         notes = ET.fromstring(archive.read("word/footnotes.xml"))
+        section = doc.find(f"{WORD}body/{WORD}sectPr")
+        check(section is not None, "Missing Word section properties")
+        for tag, values in GOLDEN["wordSection"].items():
+            item = section.find(WORD + tag)
+            check(item is not None, f"Missing Word section {tag}")
+            for key, value in values.items():
+                check(item.get(WORD + key) == str(value), f"Unexpected Word {tag} {key}")
         body = "".join(node.text or "" for node in doc.iter(WORD + "t"))
         check_content(body + "".join(notes.itertext()), "DOCX")
         check(body.count(GOLDEN["title"]) == 1, "Duplicate DOCX title")

@@ -107,6 +107,7 @@ pub async fn publish_project_external(
     contents: String,
     assets: Vec<fs_ops::PublishAsset>,
     protected_paths: Vec<String>,
+    word_layout: Option<crate::publishing::WordLayout>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         crate::publishing::publish_with_pandoc(
@@ -115,6 +116,7 @@ pub async fn publish_project_external(
             &contents,
             &assets,
             &protected_paths,
+            word_layout,
         )
     })
     .await

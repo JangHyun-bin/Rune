@@ -82,4 +82,19 @@ describe("publication controller", () => {
     expect(commands.publishProjectExternal).not.toHaveBeenCalled();
     expect(showError).toHaveBeenCalledWith(expect.stringContaining("changed during publication"));
   });
+
+  it.each(["docx", "epub"] as const)("uses the inspected page settings only for Word (%s)", async (format) => {
+    const { project, preflightCurrentProject, publishProject } = fixture();
+    const profile = activePublishingProfile(project);
+    profile.format = format;
+    profile.pageSize = "Letter";
+    profile.margins = { top: 15.5, right: 20, bottom: 16, left: 19 };
+    commands.pandocAvailable.mockResolvedValue({ status: "ok", data: true });
+    commands.publishProjectExternal.mockResolvedValue({ status: "ok" });
+    await preflightCurrentProject(project);
+    expect(await publishProject(project, { ...profile, pageSize: "A4" })).toBe(true);
+    expect(commands.publishProjectExternal.mock.calls[0][5]).toEqual(
+      format === "docx" ? { pageSize: "Letter", margins: profile.margins } : null,
+    );
+  });
 });
