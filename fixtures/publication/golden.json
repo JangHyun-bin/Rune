@@ -12,5 +12,11 @@
   "text": ["첫 장", "123.45", "표본은 원고 세 편.", "code 안의 예제", "[@example]", "Results", "Workflow", "This note belongs to the second chapter."],
   "excluded": ["원고 전용 제목", "[!rune-cite-", "__RUNE_PROJECT_ASSET_", "[@han2025", "flowchart LR"],
   "image": "Rune%20sample.assets/doc-1/asset-1-cover%20A.png",
+  "pdfPages": [
+    ["Rune sample"],
+    ["첫 장", "Results", "Workflow"],
+    ["측정 결과", "123.45", "(1 et 42)", "표본은 원고 세 편.", "E=mc", "[@example]"],
+    ["Results", "Workflow", "Draft", "Print", "(1 et 47)", "This note belongs to the second chapter.", "Writing Across Languages"]
+  ],
   "print": ["size:A4", "margin:16mm 17mm 18mm 19mm", "break-before:page"]
 }

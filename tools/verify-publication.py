@@ -3,10 +3,13 @@ from base64 import b64decode
 from html.parser import HTMLParser
 import gzip
 import json
+import os
 from pathlib import Path
 import posixpath
 import re
+import subprocess
 import sys
+import tempfile
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
@@ -88,6 +91,35 @@ def check_html(path):
     fonts = re.findall(r'data:font/woff2;base64,([a-zA-Z0-9+/=]+)', source)
     check(fonts and all(b64decode(font, validate=True).startswith(b"wOF2") for font in fonts), "HTML fonts")
     check(not re.search(r'url\([^)]*KaTeX_', source), "HTML refers to app fonts")
+
+
+def check_print_layout(chrome, html):
+    # Exercise print CSS with a disposable profile. The OS print dialog is a separate manual check.
+    pdf = html.with_suffix(".pdf")
+    with tempfile.TemporaryDirectory() as temp:
+        target = Path(temp) / "output.pdf"
+        subprocess.run([
+            chrome, "--headless", "--disable-background-networking", "--no-first-run", "--disable-sync",
+            "--disable-extensions", "--no-pdf-header-footer", f"--user-data-dir={temp}/profile",
+            f"--print-to-pdf={target}", html.resolve().as_uri(),
+        ], check=True, timeout=60)
+        pdf.write_bytes(target.read_bytes())
+    data = subprocess.check_output(["pdftotext", "-bbox", str(pdf), "-"], timeout=30)
+    pages = ET.fromstring(data).findall(".//{*}page")
+    check(len(pages) == len(GOLDEN["pdfPages"]), f"Unexpected PDF page count {len(pages)}")
+    text = []
+    for number, (page, expected) in enumerate(zip(pages, GOLDEN["pdfPages"]), 1):
+        width, height = float(page.get("width")), float(page.get("height"))
+        check(abs(width - 595.28) < 2 and abs(height - 841.89) < 2, f"Page {number} is not A4")
+        for word in page.findall(".//{*}word"):
+            check(0 <= float(word.get("xMin")) < float(word.get("xMax")) <= width and
+                  0 <= float(word.get("yMin")) < float(word.get("yMax")) <= height,
+                  f"Text outside PDF page {number}: {word.text}")
+        contents = "".join("".join(page.itertext()).split())
+        for item in expected:
+            check("".join(item.split()) in contents, f"PDF page {number} omitted {item!r}")
+        text.append(contents)
+    check_content("".join(text), "PDF")
 
 
 def check_archive(archive, metadata):
@@ -174,3 +206,6 @@ if __name__ == "__main__":
     for extension, verify in [("html", check_html), ("docx", check_docx), ("epub", check_epub)]:
         verify(directory / f'{GOLDEN["title"]}.{extension}')
         print("Verified", extension.upper())
+    if os.environ.get("RUNE_PRINT_CHROME"):
+        check_print_layout(os.environ["RUNE_PRINT_CHROME"], directory / f'{GOLDEN["title"]}.html')
+        print("Verified PDF print layout")

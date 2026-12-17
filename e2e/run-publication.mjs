@@ -20,10 +20,13 @@ await withEditorFixture(async ({ folder, settings, launch }) => {
     await launch("publication.smoke.mjs", format);
   }
   const output = join(folder, "exports");
-  if (process.env.RUNE_GOLDEN_REPORT_DIR) {
-    const copy = mkdtempSync(join(process.env.RUNE_GOLDEN_REPORT_DIR, "publication-"));
-    cpSync(output, copy, { recursive: true });
-    console.log("Publication copies", copy);
+  try {
+    execFileSync(python, [join(root, "tools/verify-publication.py"), output], { stdio: "inherit" });
+  } finally {
+    if (process.env.RUNE_GOLDEN_REPORT_DIR) {
+      const copy = mkdtempSync(join(process.env.RUNE_GOLDEN_REPORT_DIR, "publication-"));
+      cpSync(output, copy, { recursive: true });
+      console.log("Publication copies", copy);
+    }
   }
-  execFileSync(python, [join(root, "tools/verify-publication.py"), output], { stdio: "inherit" });
 });
