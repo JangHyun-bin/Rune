@@ -1,8 +1,8 @@
 [package]
 name = "rune"
-version = "1.0.3"
-description = "A Tauri App"
-authors = ["you"]
+version = "1.1.0-rc.1"
+description = "Rune Markdown editor for desktop writing and publishing"
+authors = ["Hyunbin Jang"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

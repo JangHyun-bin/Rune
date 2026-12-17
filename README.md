@@ -50,9 +50,10 @@ Rune is a cross-platform markdown writer that formats **as you type** — code, 
 
 ## Saving, moving tabs and publishing
 
-The following behavior applies to the current source tree. The installers below are for the earlier v1.0.3 release.
+The current source is a candidate for v1.1.0. The download links below point to the published v1.0.3 installers.
 
 - **Saving** compares the file with the version the tab last read or saved. If another editor or pane changed it, choose **Load disk version** to use the disk copy or **Save my version** to replace the version Rune detected. Save As keeps your draft in a different file.
+- **Recovery** keeps unreadable or unsupported snapshots in a separate file and reports its location. A draft that conflicts with the file on disk reopens as an untitled document. Save it separately to keep both versions.
 - **Moving tabs** preserves edits, selection and undo history. Drag a file tab to another pane to move it, or to an edge to split. Moving the only tab to its own edge leaves a blank tab in the original pane. Hold Ctrl or Cmd at release to copy. Escape cancels the drag.
 - **Project** checks the current drafts in every pane, including inactive tabs. Preview and Publish each check the project and use the same text and bibliography that passed that check. Conflicting drafts block publication. Check again after resolving them.
 - **Citations** use the built-in author and year format by default. For CSL, choose an independent style file and BibTeX sources inside the workspace. Setting only a citation locale selects bundled APA. Rune formats the project offline with Hayagriva. Use bracketed citations such as `[@han2025, p. 42]` or `[@lee2024; @han2025]`. A year-only citation such as `[-@han2025]` cannot include a page locator in CSL mode.
@@ -86,13 +87,17 @@ A calm, precise canvas for thinking and writing. Four principles guide it:
 
 ## Development
 
+Use Node.js 24 and stable Rust with the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
 ```bash
-npm install
-npm run tauri dev            # run the desktop app (dev mode)
-npm test                     # frontend tests (Vitest)
-cd src-tauri && cargo test   # Rust core tests
-npm run tauri build          # build installers for the current OS
+npm ci
+npm run tauri dev
+npm test
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+npm run tauri -- build --no-bundle -- --locked
 ```
+
+The [v1.1.0 QA guide](docs/qa/v1.1.0.md) covers native editor and publication tests, large-document benchmarks, and installer verification. The package check runs without release credentials and never publishes installers.
 
 Native View docking is release-gated separately from browser-scripted tests. `npm run test:e2e:workbench` performs real operating-system pointer input, verifies the requested persisted destination, preserves a dirty editor, and checks the result after two application restarts. Hosted Windows and macOS pass this gate; hosted Linux verifies the native pointer boundary, while complete cross-window evidence still requires a normal Linux desktop because Xvfb/Openbox and `tauri-driver` reparent the input surface separately. Docking moves Workbench Views only; editor tabs and document bodies are not transferred through the docking protocol.
 

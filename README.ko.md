@@ -50,9 +50,10 @@ Rune은 **입력하는 즉시** 서식이 적용되는 크로스플랫폼 마크
 
 ## 저장과 tab 이동, 출판
 
-아래 동작은 현재 source 기준. 설치본은 이전 release인 v1.0.3에 해당.
+현재 source는 v1.1.0 후보. 아래 다운로드 link는 공개된 v1.0.3 설치본을 가리킴.
 
 - **저장** 시 각 tab이 마지막으로 읽거나 저장한 원문과 disk의 본문을 대조. 다른 편집기나 pane이 먼저 저장했다면 다시 읽기 또는 내 편집본 저장을 선택. 양쪽을 보존하려면 다른 이름으로 저장.
+- **복구** 시 해석할 수 없는 snapshot은 별도 file로 보존하고 위치를 표시. disk의 원문과 충돌하는 초안은 제목 없는 문서로 복구. 두 원고를 모두 남기려면 다른 이름으로 저장.
 - **tab 이동** 시 본문·선택 영역·undo 기록 유지. 다른 pane에 놓으면 이동하고 가장자리에 놓으면 분할. 유일한 tab을 같은 pane의 가장자리에 놓으면 원래 자리에는 빈 문서를 남김. 놓을 때 Ctrl 또는 Cmd를 누르면 복제, Escape를 누르면 취소.
 - **Project** 검사에는 모든 pane의 비활성 tab과 미저장 원고까지 포함. 미리보기와 출판은 각각 검사한 시점의 본문과 참고문헌을 사용. 같은 원고의 초안이 서로 다르면 충돌 해결 후 재검사 필요.
 - **인용**은 기본으로 저자와 연도를 표시. 독립 CSL style과 BibTeX 문헌을 workspace 안에서 지정하면 Hayagriva로 전체 원고의 인용과 참고문헌을 일괄 처리. 인용 locale만 지정하면 내장 APA 적용. `[@han2025, p. 42]` 또는 `[@lee2024; @han2025]` 형식을 지원하며, CSL 적용 시 연도만 표시하는 `[-@han2025]`와 페이지 지정은 함께 사용할 수 없음.
@@ -86,17 +87,21 @@ Rune은 **입력하는 즉시** 서식이 적용되는 크로스플랫폼 마크
 
 ## 개발
 
+Node.js 24, Rust stable과 [Tauri 개발 환경](https://v2.tauri.app/start/prerequisites/) 필요.
+
 ```bash
-npm install
-npm run tauri dev            # 데스크톱 앱 실행 (개발 모드)
-npm test                     # 프론트엔드 테스트 (Vitest)
-cd src-tauri && cargo test   # Rust 코어 테스트
-npm run tauri build          # 현재 OS용 설치본 빌드
+npm ci
+npm run tauri dev
+npm test
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+npm run tauri -- build --no-bundle -- --locked
 ```
 
-네이티브 뷰 도킹은 브라우저 스크립트 테스트와 분리된 릴리스 게이트로 검증합니다. `npm run test:e2e:workbench`는 실제 운영체제 포인터 입력으로 요청한 저장 위치, dirty editor 보존, 두 번의 앱 재시작 이후 상태를 확인합니다. Hosted Windows와 macOS는 이 게이트를 통과했고, hosted Linux는 native pointer boundary까지만 검증합니다. Xvfb/Openbox와 `tauri-driver`가 입력 surface를 별도로 reparent하므로 전체 cross-window 증거는 일반 Linux 데스크톱에서 확인해야 합니다. 도킹 대상은 Workbench View이며, editor tab이나 문서 본문은 도킹 프로토콜로 전송하지 않습니다.
+실제 app의 저장·복구와 출판 검증, 대용량 원고 benchmark, OS별 설치본 확인 절차는 [v1.1.0 QA](docs/qa/v1.1.0.md) 참고. `package-check`는 release credential 없이 설치와 실행만 확인.
 
-`v*` 태그를 푸시하면 GitHub Actions가 Windows/macOS/Linux 설치본을 빌드해 릴리스를 발행합니다 ([`.github/workflows/release.yml`](.github/workflows/release.yml)).
+`npm run test:e2e:workbench`는 실제 OS pointer로 Workbench View를 분리하고 지정된 위치에 돌려놓은 뒤, 미저장 원고와 배치가 두 번의 재시작 후에도 유지되는지 확인. Windows·macOS는 hosted runner에서 전체 동작 검증. Linux는 Xvfb/Openbox와 `tauri-driver`가 입력 영역과 창을 따로 옮겨 실제 desktop에서 창 사이 이동을 추가로 확인해야 함. 편집기 tab 이동은 별도 검증.
+
+`v*` tag를 push하면 [release workflow](.github/workflows/release.yml)가 Windows·macOS·Linux 설치본을 생성하고 배포.
 
 ## 로드맵
 
