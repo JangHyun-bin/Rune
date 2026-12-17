@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { t, setLocale, detectLocale, type Locale } from "./i18n";
+import { DICT, t, setLocale, detectLocale, type Locale } from "./i18n";
 
 describe("i18n", () => {
   it("returns ko string", () => { setLocale("ko"); expect(t("cmd.save")).toBe("저장"); });
@@ -7,6 +7,17 @@ describe("i18n", () => {
   it("interpolates params", () => { setLocale("en"); expect(t("status.words", { n: 3 })).toBe("3 words"); });
   it("falls back to en when key missing in locale", () => { setLocale("ja"); expect(typeof t("cmd.save")).toBe("string"); });
   it("returns the key itself if unknown", () => { setLocale("en"); expect(t("nope.nope")).toBe("nope.nope"); });
+  it("includes translated save, recovery and print errors with matching placeholders", () => {
+    for (const key of Object.keys(DICT.en).filter((key) => /^(export\.|error\.destination|recovery\.changed|project\.(changed|manifestReloaded))/.test(key))) {
+      for (const locale of ["ko", "ja", "zh-Hans"] as const) {
+        const text = DICT[locale][key];
+        expect(text).toBeTruthy();
+        expect(text).not.toBe(DICT.en[key]);
+        expect(text.match(/\{\w+\}/g)).toEqual(DICT.en[key].match(/\{\w+\}/g));
+      }
+    }
+  });
+
   it("localizes Workbench regions and navigation help in every locale", () => {
     const expected: Record<Locale, [string, string, string]> = {
       en: ["Activity Bar", "Resize Outline", "Use the Activity Bar to switch views. Use the Sidebar button in the title bar to show or hide the sidebar."],

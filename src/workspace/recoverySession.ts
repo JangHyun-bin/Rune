@@ -1,3 +1,4 @@
+import { t } from "../i18n/i18n";
 import type { commands, Result, StoredRecovery } from "../ipc/bindings";
 import { parseHotExitSnapshot, type HotExitSnapshot } from "./hotExit";
 import { createHotExitStore } from "./hotExitStore";
@@ -32,7 +33,7 @@ export function createRecoverySession(options: {
       if (paused || revision === null) return;
       const result = await options.files.clearHotExit(revision);
       if (result.status === "error") throw new Error(result.error);
-      if (!result.data) pause("Recovery file changed outside Rune.");
+      if (!result.data) pause(t("recovery.changed"));
       else revision = null;
     },
     250,

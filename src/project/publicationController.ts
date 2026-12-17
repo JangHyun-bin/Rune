@@ -43,7 +43,7 @@ export function createPublicationController(options: {
 
   function assertCurrent(root: string, request: number) {
     if (request !== generation || !samePath(options.folder() ?? "", root)) {
-      throw new Error("Workspace or project changed during publication");
+      throw new Error(tr("project.changed"));
     }
   }
 
@@ -66,7 +66,7 @@ export function createPublicationController(options: {
 
   async function render(input: RuneProject, profileId: string, preview: boolean) {
     if (!checked || checked.source !== serializeProject(input) || checked.project.publishing.activeProfileId !== profileId) {
-      throw new Error("Project changed after preflight");
+      throw new Error(tr("project.changed"));
     }
     // Only the inspected settings may select a destination or output format.
     const { project, root, inspection, manifestSource, generation: request } = checked;

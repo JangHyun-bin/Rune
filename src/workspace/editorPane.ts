@@ -1,3 +1,4 @@
+import { t } from "../i18n/i18n";
 import type { EditorState, Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { PathChangePlan } from "../ipc/bindings";
@@ -721,7 +722,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
       return null;
     }
     const key = pathKey(path);
-    if (fileTab(path) || saveAsTargets.has(key)) return { status: "error", error: "Destination is already open" };
+    if (fileTab(path) || saveAsTargets.has(key)) return { status: "error", error: t("error.destinationOpen") };
     clearAutosave(tab.id);
     const writing = enqueueTabSave<CommandResult<null> | CommandError | null>(tab.id, async () => {
       const before = tabs.tabs.find((item) => item.id === tab.id);
@@ -729,7 +730,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
       const text = before.currentText.toString();
       const result = await options.writeFileIfUnchanged(path, expectedContents, text);
       if (result.status === "error") return result;
-      if (!result.data) return { status: "error", error: "Destination changed during Save As" };
+      if (!result.data) return { status: "error", error: t("error.destinationChanged") };
       options.onSaved?.(path, text);
       const current = tabs.tabs.find((item) => item.id === tab.id);
       if (!current || current.path !== tab.path) return null;

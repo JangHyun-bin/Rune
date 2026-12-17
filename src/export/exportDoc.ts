@@ -1,6 +1,6 @@
 import { renderBody } from "./render";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { getLocale } from "../i18n/i18n";
+import { getLocale, t } from "../i18n/i18n";
 import { parseReadOnlyProperties } from "../workspace/propertiesPanel";
 import { samePath } from "../workspace/paths";
 import {
@@ -149,9 +149,9 @@ export async function buildDocumentPublication(
     rewriteHref(href, kind) {
       const parts = hrefParts(href);
       if (!parts?.path) return href;
-      if (!sourcePath) throw new Error(`Save the document before exporting relative paths (${href})`);
+      if (!sourcePath) throw new Error(t("export.saveFirst", { path: href }));
       const source = absoluteSibling(sourcePath, parts.path);
-      if (!source) throw new Error(`Invalid relative path: ${href}`);
+      if (!source) throw new Error(t("export.invalidPath", { path: href }));
       if (kind === "image") return collect(source, parts.suffix, 0);
       if (samePath(sourcePath, source)) return parts.suffix || "#";
       return (outputPath ? relativeFileUrl(outputPath, source) : convertFileSrc(source)) + parts.suffix;
@@ -190,18 +190,18 @@ export async function printHtmlDocument(html: string, title: string): Promise<vo
   try {
     await new Promise<void>((resolve, reject) => {
       iframe.addEventListener("load", () => resolve(), { once: true });
-      iframe.addEventListener("error", () => reject(new Error("Print preview failed to load")), { once: true });
+      iframe.addEventListener("error", () => reject(new Error(t("export.printPreview"))), { once: true });
       iframe.srcdoc = html;
     });
     const w = iframe.contentWindow;
-    if (!w) throw new Error("Print window is unavailable");
+    if (!w) throw new Error(t("export.printWindow"));
     await iframe.contentDocument?.fonts?.ready;
     const images = [...(iframe.contentDocument?.images ?? [])];
     await Promise.all(images.map((image) => image.complete
-      ? image.naturalWidth === 0 ? Promise.reject(new Error("Print image failed to load")) : Promise.resolve()
+      ? image.naturalWidth === 0 ? Promise.reject(new Error(t("export.printImage"))) : Promise.resolve()
       : new Promise<void>((resolve, reject) => {
       image.addEventListener("load", () => resolve(), { once: true });
-      image.addEventListener("error", () => reject(new Error("Print image failed to load")), { once: true });
+      image.addEventListener("error", () => reject(new Error(t("export.printImage"))), { once: true });
     })));
     w.focus();
     w.print();
