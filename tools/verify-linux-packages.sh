@@ -17,6 +17,7 @@ check_launch() {
   shift
   xvfb-run -a timeout 12s "$@" >"$log" 2>&1 || status=$?
   if [[ "$status" != 124 ]]; then
+    echo "Expected $* to stay open for 12 seconds, got exit code $status" >&2
     cat "$log"
     exit 1
   fi
@@ -26,7 +27,8 @@ check_launch() {
 chmod +x "$appimage"
 check_launch appimage env APPIMAGE_EXTRACT_AND_RUN=1 "$appimage"
 rpm_root="$(mktemp -d "$RUNNER_TEMP/rune-rpm.XXXXXXXX")"
-rpm2cpio "$rpm_file" | (cd "$rpm_root" && cpio -idm --no-absolute-filenames)
+bsdtar -xf "$rpm_file" -C "$rpm_root"
+test -x "$rpm_root/usr/bin/rune"
 check_launch rpm "$rpm_root/usr/bin/rune"
 sudo dpkg -i "$deb"
 check_launch deb rune

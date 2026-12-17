@@ -268,8 +268,7 @@ jobs:
             build-essential \
             dbus-x11 \
             rpm \
-            rpm2cpio \
-            cpio \
+            libarchive-tools \
             xvfb
 
       - name: Setup Node
