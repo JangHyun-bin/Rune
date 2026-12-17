@@ -47,6 +47,15 @@ for (const original of [
   assert.equal(readFileSync(settings, "utf8"), '{"theme":"dark","changedExternally":true}');
 });
 
+await withEditorFixture(async ({ settings, recovery, launch }) => {
+  writeFileSync(settings, JSON.stringify({ locale: "en", editorMode: "source", openTabs: [] }));
+  await launch("update-recovery.smoke.mjs", "checkpoint");
+  const snapshot = JSON.parse(readFileSync(recovery, "utf8"));
+  assert.equal(snapshot.panes[0].tabs[0].path, null);
+  assert.equal(snapshot.panes[0].tabs[0].currentText, "update 전 초안");
+  await launch("update-recovery.smoke.mjs", "relaunch");
+});
+
 if (process.env.RUNE_LEGACY_BINARY) {
   await withEditorFixture(async ({ folder, settings, source, recovery, launch }) => {
     const other = join(folder, "한글.md");

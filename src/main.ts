@@ -1521,6 +1521,11 @@ void restore().then(
     if (import.meta.env.VITE_WDIO === "1") {
       Object.assign(window, {
         __RUNE_EDITOR_TEST__: {
+          async restartForUpdate() {
+            let reachedInstaller = false;
+            await session.restart(async () => { reachedInstaller = true; });
+            return reachedInstaller;
+          },
           view: activeView,
           path: () => activePane().activePath(),
           workspace: () => ({
