@@ -8,7 +8,7 @@ function fixture(restored = true) {
   let revision = 0;
   const options = {
     panes: { flushSaves: step("flush"), hasDirtyTabs: vi.fn(() => true) },
-    recovery: { schedule: vi.fn(), flush: step("recover"), discard: step("discard") },
+    recovery: { schedule: vi.fn(), flush: step("recover"), discard: step("discard"), isPaused: vi.fn(() => false) },
     revision: () => revision, windows: () => windows,
     setInert: vi.fn(), saveSettings: step("settings"), destroy: step("destroy"), showError: vi.fn(),
     confirmDiscard: vi.fn(async () => { calls.push("approve"); return true; }),
@@ -20,6 +20,37 @@ function fixture(restored = true) {
 }
 
 describe("session lifecycle", () => {
+  it("checkpoints drafts before installing an update and prevents a competing close", async () => {
+    const f = fixture();
+    const install = vi.fn(async () => {
+      f.calls.push("install");
+      await f.close(f.event);
+    });
+    await f.restart(install);
+    expect(f.calls).toEqual(["flush", "prepare", "settings", "recover", "install"]);
+    expect(f.confirmDiscard).not.toHaveBeenCalled();
+    expect(f.recovery.discard).not.toHaveBeenCalled();
+    expect(f.destroy).not.toHaveBeenCalled();
+    expect(f.event.preventDefault).toHaveBeenCalledOnce();
+  });
+
+  it.each(["paused", "failed", "edited"])("keeps the app open if update recovery is %s", async (reason) => {
+    const f = fixture();
+    const install = vi.fn(async () => {});
+    if (reason === "paused") f.recovery.isPaused.mockReturnValue(true);
+    if (reason === "failed") f.recovery.flush.mockRejectedValueOnce(new Error("disk full"));
+    if (reason === "edited") f.recovery.flush.mockImplementationOnce(async () => f.edit());
+    await f.restart(install);
+    expect(install).not.toHaveBeenCalled();
+    expect(f.showError).toHaveBeenCalledOnce();
+    expect(f.setInert).toHaveBeenLastCalledWith(false);
+    expect(f.recovery.discard).not.toHaveBeenCalled();
+    expect(f.cancelShutdown).toHaveBeenCalledOnce();
+    f.recovery.isPaused.mockReturnValue(false);
+    await f.restart(install);
+    expect(install).toHaveBeenCalledOnce();
+  });
+
   it("prevents overlapping close/blur and only discards after settings persist", async () => {
     const f = fixture();
     await Promise.all([f.close(f.event), f.close(f.event), f.blur()]);

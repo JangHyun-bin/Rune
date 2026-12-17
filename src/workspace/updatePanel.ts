@@ -2,7 +2,7 @@ import { t } from "../i18n/i18n";
 
 export interface UpdatePanel {
   /** Auto mode (Win/Linux): "vX available [Update now][Later]". onUpdate runs the install. */
-  showAuto(version: string, onUpdate: () => void): void;
+  showAuto(version: string, onUpdate: () => void, onLater: () => void): void;
   /** Manual mode (macOS): "vX available — [Download]". onDownload opens the Releases page. */
   showManual(version: string, onDownload: () => void): void;
   /** Switch the visible banner to a non-dismissable downloading state. */
@@ -24,7 +24,7 @@ export function mountUpdateBanner(container: HTMLElement): UpdatePanel {
   const show = () => bar.classList.remove("hidden");
 
   return {
-    showAuto(version, onUpdate) {
+    showAuto(version, onUpdate, onLater) {
       msg.textContent = t("update.available", { v: version });
       actions.replaceChildren();
       const now = document.createElement("button");
@@ -32,7 +32,7 @@ export function mountUpdateBanner(container: HTMLElement): UpdatePanel {
       now.addEventListener("click", onUpdate);
       const later = document.createElement("button");
       later.type = "button"; later.className = "btn btn-secondary"; later.textContent = t("update.later");
-      later.addEventListener("click", hide);
+      later.addEventListener("click", () => { onLater(); hide(); });
       actions.append(now, later);
       show();
     },

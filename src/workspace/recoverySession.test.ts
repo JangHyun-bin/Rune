@@ -58,6 +58,7 @@ describe("recovery session", () => {
     await session.flush();
     await session.discard();
     expect(onPaused).toHaveBeenCalledWith("permission denied");
+    expect(session.isPaused()).toBe(true);
     expect(saveHotExit).not.toHaveBeenCalled();
     expect(clearHotExit).not.toHaveBeenCalled();
   });

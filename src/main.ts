@@ -18,9 +18,8 @@ import {
 import { createWorkspaceIndexController } from "./workspace/workspaceIndexController";
 import { commands, type FileNode, type Settings, type PathChangePlan } from "./ipc/bindings";
 import { confirm as confirmDialog, open } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
-import { check } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { createUpdateController } from "./workspace/updateController";
 import { mountUpdateBanner } from "./workspace/updatePanel";
 import { EditorView, keymap } from "@codemirror/view";
 import { Prec } from "@codemirror/state";
@@ -1396,37 +1395,13 @@ const banner = mountConflictBanner(document.getElementById("main-col")!, {
   onKeep: () => void activePane().resolveConflict("keep"),
 });
 const errorBanner = mountErrorBanner(document.getElementById("main-col")!);
-const updateBanner = mountUpdateBanner(document.getElementById("main-col")!);
-const isMacPlatform = typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent || "");
-const RELEASES_URL = "https://github.com/JangHyun-bin/Rune/releases/latest";
-
-let updateChecking = false;
-async function checkForUpdates(manual: boolean): Promise<void> {
-  if (updateChecking) return;
-  updateChecking = true;
-  try {
-    const update = await check();
-    if (!update) { if (manual) settingsPanel.setUpdateStatus(tr("update.upToDate")); return; }
-    if (manual) settingsPanel.setUpdateStatus("");
-    if (manual) settingsPanel.close();
-    if (isMacPlatform) {
-      updateBanner.showManual(update.version, () => void openUrl(RELEASES_URL));
-    } else {
-      updateBanner.showAuto(update.version, () => void (async () => {
-        updateBanner.setDownloading();
-        try {
-          await update.downloadAndInstall(() => {});
-          await relaunch();
-        } catch (e) { console.error(e); updateBanner.hide(); errorBanner.show(tr("update.installFailed")); }
-      })());
-    }
-  } catch (e) {
-    console.error(e);
-    if (manual) settingsPanel.setUpdateStatus(tr("update.failed"));
-  } finally {
-    updateChecking = false;
-  }
-}
+const checkForUpdates = createUpdateController({
+  banner: mountUpdateBanner(document.getElementById("main-col")!),
+  settings: settingsPanel,
+  manualInstall: typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent || ""),
+  restart: (install) => session.restart(install),
+  showError: (message) => errorBanner.show(message),
+});
 
 const workspaceChanges = createWorkspaceChangeQueue(
   () => currentFolder,

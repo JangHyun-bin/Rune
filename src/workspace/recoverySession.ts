@@ -41,6 +41,7 @@ export function createRecoverySession(options: {
   );
 
   return {
+    isPaused: () => paused,
     schedule: store.schedule,
     flush: store.flush,
     discard: store.discard,
