@@ -15,7 +15,8 @@ import { type EditorMode } from "./editor/editor";
 import {
   createWorkspaceChangeQueue, needsTreeRescan, planWorkspaceChange, workspaceEntries, type WorkspaceChange,
 } from "./workspace/workspaceChanges";
-import { commands, type FileNode, type LinkTarget, type PathChangePlan } from "./ipc/bindings";
+import { createWorkspaceIndexController } from "./workspace/workspaceIndexController";
+import { commands, type FileNode, type PathChangePlan } from "./ipc/bindings";
 import { confirm as confirmDialog, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import { check } from "@tauri-apps/plugin-updater";
@@ -33,12 +34,10 @@ import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/window";
 import { mountConflictBanner } from "./workspace/conflictBanner";
 import { mountErrorBanner } from "./workspace/errorBanner";
 import {
-  collectWorkspaceHeadings,
   headingPaletteItems,
   mountCommandPalette,
   workspaceHeadingPaletteItems,
   type PaletteItem,
-  type WorkspaceHeading,
 } from "./workspace/commandPalette";
 import { exportHtml, exportPdf } from "./export/exportDoc";
 import { mountSearchPanel } from "./workspace/searchPanel";
@@ -141,11 +140,6 @@ let projectMove: ProjectMove | undefined;
 let folderLoad = 0;
 let treeLoad = 0;
 let { files: workspaceFiles, kinds: workspaceKinds } = workspaceEntries([]);
-let workspaceHeadings: WorkspaceHeading[] = [];
-let workspaceHeadingLoad = 0;
-const workspaceLinkTargets = new Map<string, LinkTarget[]>();
-const workspaceLinkTargetLoads = new Map<string, Promise<void>>();
-let workspaceLinkTargetVersion = 0;
 let editorMode: EditorMode = "preview";
 let findReplacePanel: FindReplacePanel | null = null;
 let layoutModeControl: LayoutModeControl | null = null;
@@ -174,6 +168,15 @@ let citationProject: RuneProject | null = null;
 let citationLibrary: CitationLibrary = { entries: [], duplicates: [] };
 let citationLoad = 0;
 let viewWindowHost: ReturnType<typeof createViewWindowHost> | null = null;
+
+const workspaceIndex = createWorkspaceIndexController({
+  commands,
+  folder: () => currentFolder,
+  activePath: () => paneWorkspace?.activePane().activePath() ?? null,
+  onLinksChanged: () => { if (paneWorkspace) refreshMarkdownLinkDiagnostics(activeView()); },
+  onIndexChanged: () => { void refreshBacklinks(); refreshTags(); },
+  onError: (msg) => errorBanner.show(tr("error.fileOp", { msg })),
+});
 
 const { preflightCurrentProject, previewProject, publishProject, invalidate: invalidatePublication } =
   createPublicationController({
@@ -876,34 +879,6 @@ function revealActive(): void {
   const path = activePane().activePath();
   if (path) void revealItemInDir(path);
 }
-function linkTargetKey(path: string | null): string {
-  return pathKey(path ?? "");
-}
-function linkTargetsFor(path: string | null): LinkTarget[] {
-  return workspaceLinkTargets.get(linkTargetKey(path)) ?? [];
-}
-function refreshLinkTargets(path: string | null): Promise<void> {
-  const folder = currentFolder;
-  if (!folder) return Promise.resolve();
-  const key = linkTargetKey(path);
-  if (workspaceLinkTargets.has(key)) return Promise.resolve();
-  const existing = workspaceLinkTargetLoads.get(key);
-  if (existing) return existing;
-  const version = workspaceLinkTargetVersion;
-  let load: Promise<void>;
-  load = commands.workspaceIndexLinkTargets(folder, path).then((result) => {
-    if (version !== workspaceLinkTargetVersion || result.status !== "ok"
-      || !currentFolder || !samePath(currentFolder, folder)) return;
-    workspaceLinkTargets.set(key, result.data);
-    if (typeof paneWorkspace !== "undefined" && samePath(activePane().activePath() ?? "", path ?? "")) {
-      refreshMarkdownLinkDiagnostics(activeView());
-    }
-  }).finally(() => {
-    if (workspaceLinkTargetLoads.get(key) === load) workspaceLinkTargetLoads.delete(key);
-  });
-  workspaceLinkTargetLoads.set(key, load);
-  return load;
-}
 function extraExts(getDocPath: () => string | null) {
   return [
     EditorView.updateListener.of((u) => {
@@ -918,7 +893,7 @@ function extraExts(getDocPath: () => string | null) {
     findHighlightExtension(),
     writingModesExtension(() => ({ focus: focusMode, typewriter: typewriterMode })),
     ...markdownLinkExtensions({
-      getTargets: () => linkTargetsFor(getDocPath()),
+      getTargets: () => workspaceIndex.linkTargetsFor(getDocPath()),
       getCurrentPath: getDocPath,
       diagnosticMessage: (kind, href) => tr(`link.diagnostic.${kind}`, { href }),
       openLink: (path, line) => {
@@ -969,7 +944,7 @@ function syncActiveUI(): void {
   const path = activePane().activePath();
   refreshTitle();
   tree.setActive(path);
-  void refreshLinkTargets(path);
+  void workspaceIndex.refreshLinkTargets(path);
   void refreshBacklinks();
   refreshDocumentUI();
 }
@@ -1138,40 +1113,6 @@ async function openFile(): Promise<void> {
   const selected = await open({ multiple: false, filters: [{ name: "Markdown", extensions: ["md", "markdown"] }] });
   if (typeof selected === "string") await openPath(selected);
 }
-async function refreshWorkspaceHeadings(
-  dir: string,
-  files: { name: string; path: string }[],
-  changedPaths?: string[],
-): Promise<void> {
-  const load = ++workspaceHeadingLoad;
-  let indexed = changedPaths
-    ? await commands.updateWorkspaceIndex(dir, changedPaths)
-    : await commands.rebuildWorkspaceIndex(dir);
-  if (!currentFolder || !samePath(currentFolder, dir) || load !== workspaceHeadingLoad) return;
-  if (changedPaths && indexed.status === "error") {
-    indexed = await commands.rebuildWorkspaceIndex(dir);
-  }
-  if (indexed.status === "ok") {
-    const result = await commands.workspaceIndexHeadings(dir);
-    if (load === workspaceHeadingLoad && currentFolder && samePath(currentFolder, dir)) {
-      workspaceLinkTargetVersion++;
-      workspaceLinkTargets.clear();
-      workspaceLinkTargetLoads.clear();
-      void refreshLinkTargets(typeof paneWorkspace === "undefined" ? null : activePane().activePath());
-      void refreshBacklinks();
-      refreshTags();
-      if (result.status === "ok") {
-        workspaceHeadings = result.data;
-        return;
-      }
-    }
-  }
-  const headings = await collectWorkspaceHeadings(files, async (path) => {
-    const result = await commands.readFile(path);
-    return result.status === "ok" ? result.data : null;
-  });
-  if (load === workspaceHeadingLoad && currentFolder && samePath(currentFolder, dir)) workspaceHeadings = headings;
-}
 async function refreshFolderContents(dir: string, opening = false): Promise<boolean> {
   const request = opening ? ++folderLoad : ++treeLoad;
   const res = await commands.listDir(dir);
@@ -1184,11 +1125,7 @@ async function refreshFolderContents(dir: string, opening = false): Promise<bool
   if (opening) {
     workspaceChanges.reset();
     treeLoad++;
-    workspaceHeadingLoad++;
-    workspaceLinkTargetVersion++;
-    workspaceLinkTargets.clear();
-    workspaceLinkTargetLoads.clear();
-    workspaceHeadings = [];
+    workspaceIndex.reset();
     currentFolder = dir;
     referenceIndex.invalidate();
     referencesLoad++;
@@ -1209,7 +1146,7 @@ async function loadFolder(dir: string): Promise<void> {
   const watched = await commands.watchFolder(dir);
   if (!currentFolder || !samePath(currentFolder, dir)) return;
   if (watched.status === "error") errorBanner.show(tr("error.watchFolder", { msg: watched.error }));
-  await Promise.all([refreshCitationState(dir), refreshWorkspaceHeadings(dir, workspaceFiles)]);
+  await Promise.all([refreshCitationState(dir), workspaceIndex.refresh(dir, workspaceFiles)]);
 }
 async function openFolder(): Promise<void> {
   const dir = await open({ directory: true, multiple: false });
@@ -1240,13 +1177,8 @@ async function synchronizePathChange(root: string, plan: PathChangePlan): Promis
   await refreshTree();
   if (!currentFolder || !samePath(root, currentFolder)) return;
   void refreshCitationState(root);
-  const headings = await commands.workspaceIndexHeadings(root);
+  await workspaceIndex.refresh(root, workspaceFiles, "committed");
   if (!currentFolder || !samePath(root, currentFolder)) return;
-  if (headings.status === "ok") workspaceHeadings = headings.data;
-  workspaceLinkTargetVersion++;
-  workspaceLinkTargets.clear();
-  workspaceLinkTargetLoads.clear();
-  refreshTags();
   syncActiveUI();
   scheduleSaveSettings();
 }
@@ -1420,7 +1352,7 @@ function paletteItems(): PaletteItem[] {
     : headingPaletteItems(activeView().state.doc.toString(), jumpToLine);
   const workspaceSymbols = typeof paneWorkspace === "undefined"
     ? []
-    : workspaceHeadingPaletteItems(workspaceHeadings, activePane().activePath(), (path, line) => {
+    : workspaceHeadingPaletteItems(workspaceIndex.headings(), activePane().activePath(), (path, line) => {
       void (async () => { if (await openPath(path)) jumpToLine(line); })();
     });
   const files: PaletteItem[] = workspaceFiles.map((f) => ({ label: f.name, hint: f.path, run: () => void openPath(f.path) }));
@@ -1618,7 +1550,7 @@ const workspaceChanges = createWorkspaceChangeQueue(
     if (!currentFolder || !samePath(root, currentFolder)) return;
     if (plan.citationsChanged) void refreshCitationState(root);
     else if (plan.indexPaths.length) void refreshReferences();
-    if (plan.indexPaths.length) await refreshWorkspaceHeadings(root, workspaceFiles, plan.indexPaths);
+    if (plan.indexPaths.length) await workspaceIndex.refresh(root, workspaceFiles, plan.indexPaths);
   },
   (error) => errorBanner.show(tr("error.fileOp", { msg: String(error) })),
 );
@@ -1796,8 +1728,8 @@ void restore().then(
           path: () => activePane().activePath(),
           workspace: () => ({
             paths: workspaceFiles.map((entry) => entry.path),
-            headings: workspaceHeadings.map(({ text }) => text),
-            targets: linkTargetsFor(activePane().activePath()).map(({ title }) => title),
+            headings: workspaceIndex.headings().map(({ text }) => text),
+            targets: workspaceIndex.linkTargetsFor(activePane().activePath()).map(({ title }) => title),
             conflict: activePane().activeConflict(),
           }),
           openProject: () => workbench.openView("project"),
