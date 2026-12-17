@@ -13,11 +13,12 @@ timeout 12s /usr/bin/python3 tools/linux-desktop-printer.py
 for _ in {1..80}; do
   for file in "$RUNE_PRINT_DIR"/*.pdf "$HOME"/output.pdf "$HOME"/Documents/output.pdf; do
     if [[ -s "$file" ]] && pdfinfo "$file" >/dev/null 2>&1; then
-      cp "$file" "$RUNNER_TEMP/Rune-native.pdf"
+      cp "$file" "$RUNNER_TEMP/Rune-native-$RUNE_PRINT_PAPER.pdf"
       pdfinfo "$file" | grep -E 'Creator|Producer|Pages|Page size'
       pdfimages -list "$file"
       pdftotext -layout "$file" - | head -100
       python3 tools/verify-publication.py "$file"
+      rm "$file"
       exit 0
     fi
   done

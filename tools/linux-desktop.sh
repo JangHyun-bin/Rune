@@ -29,6 +29,8 @@ case "$1" in
     printf '[Settings]\ngtk-print-backends=file\n' > "$XDG_CONFIG_HOME/gtk-3.0/settings.ini"
     printf 'XDG_DOCUMENTS_DIR="%s"\n' "$RUNE_PRINT_DIR" > "$XDG_CONFIG_HOME/user-dirs.dirs"
     gsettings set org.gnome.desktop.interface toolkit-accessibility true
-    NO_AT_BRIDGE=0 npm run test:e2e:publication ;;
+    for paper in A4 Letter; do
+      RUNE_PRINT_PAPER="$paper" NO_AT_BRIDGE=0 npm run test:e2e:publication
+    done ;;
   *) exit 64 ;;
 esac

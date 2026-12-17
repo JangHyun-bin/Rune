@@ -16,6 +16,7 @@
     "pgSz": { "w": 11906, "h": 16838 },
     "pgMar": { "top": 907, "right": 964, "bottom": 1020, "left": 1077 }
   },
+  "pdfMargins": { "top": 16, "right": 17, "bottom": 18, "left": 19 },
   "pdfPages": [
     ["Rune sample"],
     ["첫 장", "Results", "Workflow"],

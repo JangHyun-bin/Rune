@@ -61,6 +61,7 @@ export const commands = {
     call<null>("publish_document_html", { workspaceRoot, sourcePath, path, contents, assets }),
   publishProjectHtml: (workspaceRoot: string, path: string, contents: string, assets: PublishAsset[], protectedPaths: string[], manifestSource: string | null) =>
     call<null>("publish_project_html", { workspaceRoot, path, contents, assets, protectedPaths, manifestSource }),
+  preparePrint: (layout: Pick<PublishingProfile, "pageSize" | "margins">) => call<null>("prepare_print", { layout }),
   pandocAvailable: () => call<boolean>("pandoc_available", {}),
   publishProjectExternal: (
     workspaceRoot: string, path: string, contents: string, assets: PublishAsset[], protectedPaths: string[],

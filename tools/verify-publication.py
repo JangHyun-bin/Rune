@@ -110,17 +110,24 @@ def check_print_layout(chrome, html):
     check_pdf(data)
 
 
-def check_pdf(data):
+def check_pdf(data, paper="A4"):
+    page_width, page_height = {"A4": (595.28, 841.89), "Letter": (612, 792)}[paper]
+    margin = {edge: mm * 72 / 25.4 for edge, mm in GOLDEN["pdfMargins"].items()}
     pages = ET.fromstring(data).findall(".//{*}page")
     check(len(pages) == len(GOLDEN["pdfPages"]), f"Unexpected PDF page count {len(pages)}")
     text = []
     for number, (page, expected) in enumerate(zip(pages, GOLDEN["pdfPages"]), 1):
         width, height = float(page.get("width")), float(page.get("height"))
-        check(abs(width - 595.28) < 2 and abs(height - 841.89) < 2, f"Page {number} is not A4")
-        for word in page.findall(".//{*}word"):
-            check(0 <= float(word.get("xMin")) < float(word.get("xMax")) <= width and
-                  0 <= float(word.get("yMin")) < float(word.get("yMax")) <= height,
-                  f"Text outside PDF page {number}: {word.text}")
+        check(abs(width - page_width) < 2 and abs(height - page_height) < 2, f"Page {number} is not {paper}")
+        words = page.findall(".//{*}word")
+        left = min(float(word.get("xMin")) for word in words)
+        check(abs(left - margin["left"]) < 2, f"Page {number} left edge at {left:.2f}pt, expected {margin['left']:.2f}pt")
+        for word in words:
+            check(margin["left"] - 2 <= float(word.get("xMin")) < float(word.get("xMax")) <= width - margin["right"] + 2
+                  and 0 <= float(word.get("yMin")) < float(word.get("yMax")) <= height - margin["bottom"] + 2
+                  # Korean font extents can exceed visible ink. Test the line center as well as the physical page.
+                  and (float(word.get("yMin")) + float(word.get("yMax"))) / 2 >= margin["top"],
+                  f"Text outside PDF margins on page {number}: {word.text}")
         contents = "".join("".join(page.itertext()).split())
         for item in expected:
             check("".join(item.split()) in contents, f"PDF page {number} omitted {item!r}")
@@ -217,8 +224,11 @@ def check_epub(path):
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
     if directory.is_file() and directory.suffix == ".pdf":
-        check_pdf(subprocess.check_output(["pdftotext", "-bbox", str(directory), "-"], timeout=30))
-        print("Verified native PDF print layout")
+        paper = os.environ.get("RUNE_PRINT_PAPER", "A4")
+        check_pdf(subprocess.check_output(["pdftotext", "-bbox", str(directory), "-"], timeout=30), paper)
+        images = subprocess.check_output(["pdfimages", "-list", str(directory)], text=True, timeout=30)
+        check(re.search(r"^\s*3\s+\d+\s+image\s+32\s+32\s+", images, re.M), "Missing cover image on PDF page 3")
+        print("Verified native PDF print layout, margins and cover image", paper)
         sys.exit(0)
     for extension, verify in [("html", check_html), ("docx", check_docx), ("epub", check_epub)]:
         verify(directory / f'{GOLDEN["title"]}.{extension}')

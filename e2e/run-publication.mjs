@@ -16,6 +16,7 @@ await withEditorFixture(async ({ folder, settings, launch }) => {
   copyFileSync(join(root, "src-tauri", "icons", "32x32.png"), join(folder, "art", "cover A.png"));
   const print = process.env.RUNE_GTK_PRINT === "1";
   if (print && (process.env.GITHUB_ACTIONS !== "true" || process.env.DISPLAY !== ":91")) throw Error("An isolated print desktop is required");
+  if (print) project.publishing.profiles[0].pageSize = process.env.RUNE_PRINT_PAPER;
   for (const format of print ? ["pdf"] : ["html", "docx", "epub"]) {
     project.publishing.profiles[0].format = format;
     writeFileSync(join(folder, ".rune-project.json"), JSON.stringify(project));

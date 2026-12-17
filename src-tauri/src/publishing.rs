@@ -1,11 +1,45 @@
 use crate::fs_ops::{self, PublishAsset};
+use serde::Deserialize;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
 mod docx;
-pub use docx::WordLayout;
+#[cfg(target_os = "linux")]
+pub mod native_print;
+
+#[derive(Deserialize)]
+enum Paper {
+    A4,
+    Letter,
+}
+
+#[derive(Deserialize)]
+struct Margins {
+    top: f64,
+    right: f64,
+    bottom: f64,
+    left: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageLayout {
+    page_size: Paper,
+    margins: Margins,
+}
+
+impl PageLayout {
+    pub fn validated_margins(&self) -> Result<[f64; 4], String> {
+        let m = &self.margins;
+        let values = [m.top, m.right, m.bottom, m.left];
+        if !values.iter().all(|n| (5.0..=50.0).contains(n)) {
+            return Err("Invalid page margins".into());
+        }
+        Ok(values)
+    }
+}
 
 pub fn pandoc_available() -> bool {
     Command::new("pandoc")
@@ -21,7 +55,7 @@ pub fn publish_with_pandoc(
     assets: &[PublishAsset],
     protected_paths: &[String],
     manifest_source: Option<&str>,
-    word_layout: Option<WordLayout>,
+    word_layout: Option<PageLayout>,
 ) -> Result<(), String> {
     publish_external_with(
         root,
@@ -38,7 +72,7 @@ fn run_pandoc(
     input: &Path,
     output: &Path,
     format: &str,
-    word_layout: Option<WordLayout>,
+    word_layout: Option<PageLayout>,
 ) -> Result<(), String> {
     let parent = input
         .parent()

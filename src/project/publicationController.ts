@@ -110,7 +110,7 @@ export function createPublicationController(options: {
     try {
       const { root, request, title, profile, publication, protectedPaths, manifestSource } = await render(project, selected.id, false);
       if (profile.format === "pdf") {
-        await printHtmlDocument(previewPublicationHtml(publication), title);
+        await printHtmlDocument(previewPublicationHtml(publication), title, profile);
         return true;
       }
       const outputPath = projectOutputPath(root, profile.outputDirectory, title, profile.format);

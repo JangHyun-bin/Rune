@@ -1,5 +1,5 @@
 import { renderBody } from "./render";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { getLocale, t } from "../i18n/i18n";
 import { parseReadOnlyProperties } from "../workspace/propertiesPanel";
 import { samePath } from "../workspace/paths";
@@ -55,6 +55,8 @@ export interface HtmlDocumentOptions {
   metadata?: { author?: string; subject?: string };
 }
 
+const defaultPage = { pageSize: "A4" as const, margins: { top: 18, right: 18, bottom: 18, left: 18 } };
+
 function safeMargin(value: number | undefined, fallback: number): number {
   return Number.isFinite(value) ? Math.max(5, Math.min(50, value as number)) : fallback;
 }
@@ -64,7 +66,7 @@ function meta(name: string, value: string | undefined): string {
 }
 
 export function buildHtmlDocument(title: string, body: string, options: HtmlDocumentOptions = {}): string {
-  const margins = options.margins ?? { top: 18, right: 18, bottom: 18, left: 18 };
+  const margins = options.margins ?? defaultPage.margins;
   const family = options.theme === "serif"
     ? "Georgia,'Times New Roman','Noto Serif KR',serif"
     : "'Pretendard Variable',Pretendard,-apple-system,system-ui,'Apple SD Gothic Neo',sans-serif";
@@ -99,7 +101,7 @@ img{max-width:100%}
 .project-document{min-width:0}
 .project-references.hanging-indent>div{padding-left:1.5rem;text-indent:-1.5rem}
 .project-references{border-top:1px solid #d0d7de;margin-top:3rem;padding-top:1rem}.project-references ol{padding-left:1.5rem}.project-references li{margin:.5rem 0}.project-document a[href^="#rune-reference-"]{text-decoration:none}
-@page{size:${options.pageSize ?? "A4"};margin:${safeMargin(margins.top, 18)}mm ${safeMargin(margins.right, 18)}mm ${safeMargin(margins.bottom, 18)}mm ${safeMargin(margins.left, 18)}mm}
+@page{size:${options.pageSize ?? defaultPage.pageSize};margin:${safeMargin(margins.top, 18)}mm ${safeMargin(margins.right, 18)}mm ${safeMargin(margins.bottom, 18)}mm ${safeMargin(margins.left, 18)}mm}
 @media print{
   body{max-width:none;margin:0;padding:0;color:#000;background:#fff}
   .project-title{break-after:page;page-break-after:always}
@@ -177,7 +179,10 @@ export async function exportPdf(markdown: string, title: string, sourcePath: str
   await printHtmlDocument(materializeProjectHtml(publication, (asset) => convertFileSrc(asset.sourcePath)), title);
 }
 
-export async function printHtmlDocument(html: string, title: string): Promise<void> {
+export async function printHtmlDocument(
+  html: string, title: string,
+  layout: Required<Pick<HtmlDocumentOptions, "pageSize" | "margins">> = defaultPage,
+): Promise<void> {
   const iframe = document.createElement("iframe");
   iframe.setAttribute("title", title);
   // WebKit measures fluid SVGs and viewport-relative images before entering print media.
@@ -203,6 +208,10 @@ export async function printHtmlDocument(html: string, title: string): Promise<vo
       image.addEventListener("load", () => resolve(), { once: true });
       image.addEventListener("error", () => reject(new Error(t("export.printImage"))), { once: true });
     })));
+    if (isTauri()) {
+      const result = await commands.preparePrint({ pageSize: layout.pageSize, margins: layout.margins });
+      if (result.status === "error") throw new Error(result.error);
+    }
     w.focus();
     w.print();
     setTimeout(() => iframe.remove(), 1500);

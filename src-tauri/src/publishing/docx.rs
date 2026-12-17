@@ -1,42 +1,16 @@
-use serde::Deserialize;
+use super::{PageLayout, Paper};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use zip::{write::SimpleFileOptions, ZipWriter};
 
-#[derive(Deserialize)]
-enum Paper {
-    A4,
-    Letter,
-}
-
-#[derive(Deserialize)]
-struct Margins {
-    top: f64,
-    right: f64,
-    bottom: f64,
-    left: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WordLayout {
-    page_size: Paper,
-    margins: Margins,
-}
-
 fn twips(mm: f64) -> u32 {
     (mm * 1440.0 / 25.4).round() as u32
 }
 
-impl WordLayout {
+impl PageLayout {
     fn document(&self) -> Result<String, String> {
-        let m = &self.margins;
-        let values = [m.top, m.right, m.bottom, m.left];
-        if !values.iter().all(|n| (5.0..=50.0).contains(n)) {
-            return Err("Invalid Word page margins".into());
-        }
-        let [top, right, bottom, left] = values.map(twips);
+        let [top, right, bottom, left] = self.validated_margins()?.map(twips);
         let (width, height) = match self.page_size {
             Paper::A4 => (twips(210.0), twips(297.0)),
             Paper::Letter => (twips(215.9), twips(279.4)),
@@ -73,10 +47,11 @@ impl WordLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::publishing::Margins;
 
     #[test]
     fn letter_layout_converts_each_edge_to_twips() {
-        let layout: WordLayout = serde_json::from_str(
+        let layout: PageLayout = serde_json::from_str(
             r#"{"pageSize":"Letter","margins":{"top":12.7,"right":19.05,"bottom":25.4,"left":38.1}}"#,
         ).unwrap();
         let xml = layout.document().unwrap();
@@ -89,7 +64,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("reference.docx");
         for value in [4.9, 50.1, f64::NAN, f64::INFINITY] {
-            let layout = WordLayout {
+            let layout = PageLayout {
                 page_size: Paper::A4,
                 margins: Margins {
                     top: 5.0,

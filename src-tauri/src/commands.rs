@@ -95,6 +95,14 @@ pub async fn publish_project_html(
 }
 
 #[tauri::command]
+pub fn prepare_print(layout: crate::publishing::PageLayout) -> Result<(), String> {
+    layout.validated_margins()?;
+    #[cfg(target_os = "linux")]
+    crate::publishing::native_print::prepare(layout)?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn pandoc_available() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(crate::publishing::pandoc_available)
         .await
@@ -109,7 +117,7 @@ pub async fn publish_project_external(
     assets: Vec<fs_ops::PublishAsset>,
     protected_paths: Vec<String>,
     manifest_source: Option<String>,
-    word_layout: Option<crate::publishing::WordLayout>,
+    word_layout: Option<crate::publishing::PageLayout>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         crate::publishing::publish_with_pandoc(

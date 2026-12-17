@@ -138,6 +138,10 @@ pub fn run() {
         .manage(LaunchFile(Mutex::new(initial.into_iter().collect())))
         .manage(AppReady(AtomicBool::new(false)))
         .setup(|app| {
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                publishing::native_print::connect(&window)?;
+            }
             // Menu construction/installation is cosmetic, always-on chrome with no feature
             // flag — a failure here (e.g. flaky GTK init on some Linux desktop) must not
             // take the whole app down with it (finding I5). Log and continue without a
@@ -193,6 +197,7 @@ pub fn run() {
             commands::format_project_citations,
             commands::publish_document_html,
             commands::publish_project_html,
+            commands::prepare_print,
             commands::pandoc_available,
             commands::publish_project_external,
             commands::save_asset,
