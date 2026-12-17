@@ -22,3 +22,11 @@ export function pathKey(path: string): string {
 export function samePath(left: string, right: string): boolean {
   return pathKey(left) === pathKey(right);
 }
+
+/** Compare whole path components, including a workspace at a drive root. */
+export function isSameOrDescendant(path: string, ancestor: string): boolean {
+  if (!path || !ancestor) return false;
+  const key = pathKey(path);
+  const parent = pathKey(ancestor).replace(/\/+$/, "");
+  return key === parent || key.startsWith(parent + "/");
+}

@@ -1,5 +1,18 @@
 import { describe, it, expect } from "vitest";
-import { parentDir, samePath } from "./paths";
+import { isSameOrDescendant, parentDir, samePath } from "./paths";
+
+describe("workspace path scope", () => {
+  it("matches an ancestor on a component boundary, including drive roots", () => {
+    expect(isSameOrDescendant("C:\\Book\\A.md", "c:/book/")).toBe(true);
+    expect(isSameOrDescendant("C:\\Book\\A.md", "C:\\")).toBe(true);
+    expect(isSameOrDescendant("/Book/A.md", "/")).toBe(true);
+    expect(isSameOrDescendant("/Book/A.md", "")).toBe(false);
+    expect(isSameOrDescendant("", "/")).toBe(false);
+    expect(isSameOrDescendant("/Book2/A.md", "/Book")).toBe(false);
+    expect(isSameOrDescendant("/book/A.md", "/Book")).toBe(false);
+    expect(isSameOrDescendant("/Book\\A.md", "/Book")).toBe(false);
+  });
+});
 
 describe("parentDir", () => {
   it("returns the POSIX parent", () => {

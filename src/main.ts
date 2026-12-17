@@ -12,6 +12,9 @@ if (import.meta.env.VITE_WDIO === "1") {
   });
 }
 import { type EditorMode } from "./editor/editor";
+import {
+  createWorkspaceChangeQueue, needsTreeRescan, planWorkspaceChange, workspaceEntries, type WorkspaceChange,
+} from "./workspace/workspaceChanges";
 import { commands, type FileNode, type LinkTarget, type PathChangePlan } from "./ipc/bindings";
 import { confirm as confirmDialog, open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
@@ -144,7 +147,7 @@ let workspaceTree: FileNode[] = [];
 let projectMove: ProjectMove | undefined;
 let folderLoad = 0;
 let treeLoad = 0;
-let workspaceFiles: { name: string; path: string }[] = [];
+let { files: workspaceFiles, kinds: workspaceKinds } = workspaceEntries([]);
 let workspaceHeadings: WorkspaceHeading[] = [];
 let workspaceHeadingLoad = 0;
 const workspaceLinkTargets = new Map<string, LinkTarget[]>();
@@ -1230,12 +1233,6 @@ async function openFile(): Promise<void> {
   const selected = await open({ multiple: false, filters: [{ name: "Markdown", extensions: ["md", "markdown"] }] });
   if (typeof selected === "string") await openPath(selected);
 }
-function flattenFiles(nodes: import("./ipc/bindings").FileNode[]): { name: string; path: string }[] {
-  const out: { name: string; path: string }[] = [];
-  const walk = (ns: import("./ipc/bindings").FileNode[]) => { for (const n of ns) { if (n.isDir) walk(n.children); else out.push({ name: n.name, path: n.path }); } };
-  walk(nodes);
-  return out;
-}
 async function refreshWorkspaceHeadings(
   dir: string,
   files: { name: string; path: string }[],
@@ -1280,6 +1277,7 @@ async function refreshFolderContents(dir: string, opening = false): Promise<bool
     throw new Error(res.error);
   }
   if (opening) {
+    workspaceChanges.reset();
     treeLoad++;
     workspaceHeadingLoad++;
     workspaceLinkTargetVersion++;
@@ -1297,14 +1295,16 @@ async function refreshFolderContents(dir: string, opening = false): Promise<bool
   }
   workspaceTree = res.data;
   tree.render(workspaceTree, dir);
-  workspaceFiles = flattenFiles(workspaceTree);
+  ({ files: workspaceFiles, kinds: workspaceKinds } = workspaceEntries(workspaceTree));
   void projectPanel?.refresh(dir, workspaceFiles, projectMove);
   broadcastViewWindowContext();
   return true;
 }
 async function loadFolder(dir: string): Promise<void> {
   if (!await refreshFolderContents(dir, true)) return;
-  void commands.watchFolder(dir);
+  const watched = await commands.watchFolder(dir);
+  if (!currentFolder || !samePath(currentFolder, dir)) return;
+  if (watched.status === "error") errorBanner.show(tr("error.watchFolder", { msg: watched.error }));
   await Promise.all([refreshCitationState(dir), refreshWorkspaceHeadings(dir, workspaceFiles)]);
 }
 async function openFolder(): Promise<void> {
@@ -1362,26 +1362,34 @@ async function renameEntry(path: string, name: string): Promise<void> {
     dirtyMessage: tr("pathChange.dirty"),
   });
 }
+async function reconcileEntry(root: string | null, path: string, kind: WorkspaceChange["entries"][number]["kind"]): Promise<void> {
+  if (!root || !currentFolder || !samePath(root, currentFolder)) return;
+  workspaceChanges.enqueue({ root, entries: [{ path, kind }], rescan: false });
+  await workspaceChanges.flush();
+}
 async function deleteEntry(path: string, name: string): Promise<void> {
   if (!confirm(tr("confirm.delete", { name }))) return;
+  const root = currentFolder;
   const res = await commands.deletePath(path);
   if (res.status === "error") { errorBanner.show(tr("error.fileOp", { msg: res.error })); return; }
-  await refreshTree();
+  await reconcileEntry(root, path, "other");
 }
 async function newFileIn(dir: string): Promise<void> {
   const name = await promptModal({ title: tr("prompt.newFile"), value: "untitled.md" });
   if (!name) return;
+  const root = currentFolder;
   const res = await commands.createFile(dir, name);
   if (res.status === "error") { errorBanner.show(tr("error.fileOp", { msg: res.error })); return; }
-  await refreshTree();
-  await openPath(res.data);
+  await reconcileEntry(root, res.data, /\.(md|markdown)$/i.test(res.data) ? "markdown" : "other");
+  if (root === currentFolder) await openPath(res.data);
 }
 async function newFolderIn(dir: string): Promise<void> {
   const name = await promptModal({ title: tr("prompt.newFolder"), value: "new-folder" });
   if (!name) return;
+  const root = currentFolder;
   const res = await commands.createDir(dir, name);
   if (res.status === "error") { errorBanner.show(tr("error.fileOp", { msg: res.error })); return; }
-  await refreshTree();
+  await reconcileEntry(root, res.data, "directory");
 }
 function fileTreeMenu(node: import("./ipc/bindings").FileNode, x: number, y: number): void {
   const items: MenuItem[] = node.isDir
@@ -1681,35 +1689,38 @@ async function checkForUpdates(manual: boolean): Promise<void> {
   }
 }
 
-let fsTimer: number | undefined;
-const pendingFsPaths = new Set<string>();
+const workspaceChanges = createWorkspaceChangeQueue(
+  () => currentFolder,
+  async (change) => {
+    const { root } = change;
+    const resources = (citationProject?.bibliography ?? []).map((path) => projectResourceAbsolutePath(root, path));
+    const previous = workspaceKinds;
+    const manifest = projectManifestPath(root);
+    let plan = planWorkspaceChange(change, previous, manifest, resources);
+    if (plan.treeChanged) {
+      await refreshFolderContents(root).catch(() => {});
+      if (!currentFolder || !samePath(root, currentFolder)) return;
+      if (!change.rescan && needsTreeRescan(previous, workspaceKinds, plan.paths)) {
+        plan = planWorkspaceChange({ ...change, rescan: true }, previous, manifest, resources);
+      }
+    } else if (plan.projectChanged) {
+      void projectPanel?.refresh(root, workspaceFiles, projectMove);
+    }
+    if (plan.indexPaths.length || plan.citationsChanged) {
+      referenceIndex.invalidate(plan.paths);
+      referencesLoad++;
+    }
+    await paneWorkspace.refreshFiles(plan.paths);
+    if (!currentFolder || !samePath(root, currentFolder)) return;
+    if (plan.citationsChanged) void refreshCitationState(root);
+    else if (plan.indexPaths.length) void refreshReferences();
+    if (plan.indexPaths.length) await refreshWorkspaceHeadings(root, workspaceFiles, plan.indexPaths);
+  },
+  (error) => errorBanner.show(tr("error.fileOp", { msg: String(error) })),
+);
+
 let nativeDragHasMarkdown = false;
 let nativeDragPreviousTarget: ResolvedDropTarget | null = null;
-function onFsChange(paths: string[]): void {
-  paths.forEach((path) => pendingFsPaths.add(path));
-  if (fsTimer !== undefined) clearTimeout(fsTimer);
-  fsTimer = window.setTimeout(async () => {
-    const changedPaths = [...pendingFsPaths];
-    pendingFsPaths.clear();
-    referenceIndex.invalidate(changedPaths);
-    referencesLoad++;
-    void paneWorkspace.refreshFiles(changedPaths);
-    const folder = currentFolder;
-    if (folder) {
-      await refreshFolderContents(folder).catch(() => {});
-      if (currentFolder && samePath(currentFolder, folder)) {
-        const resources = [projectManifestPath(folder), ...(citationProject?.bibliography ?? [])
-          .map((path) => projectResourceAbsolutePath(folder, path))];
-        if (!changedPaths.length || changedPaths.some((path) => resources.some((resource) => samePath(path, resource)))) {
-          void refreshCitationState(folder);
-        } else {
-          void refreshReferences();
-        }
-        void refreshWorkspaceHeadings(folder, workspaceFiles, changedPaths);
-      }
-    }
-  }, 250);
-}
 function elementForPane(selector: string, paneId: string): HTMLElement | null {
   return Array.from(document.querySelectorAll<HTMLElement>(selector))
     .find((element) => element.dataset.paneId === paneId) ?? null;
@@ -1768,7 +1779,7 @@ function safeListen<T>(event: string, handler: (event: Event<T>) => void): Promi
     return Promise.resolve();
   }
 }
-void safeListen<string[]>("fs-change", (e) => onFsChange(e.payload));
+void safeListen<WorkspaceChange>("fs-change", (e) => workspaceChanges.enqueue(e.payload));
 // A .md opened via file association while Rune is already running (single-instance / macOS).
 const openFileListenerReady = safeListen<string>("open-file", (e) => { void nativeFileOpenQueue.openLiveFile(e.payload); });
 function menuAction(id: string): void {
@@ -1879,6 +1890,12 @@ void restore().then(
         __RUNE_EDITOR_TEST__: {
           view: activeView,
           path: () => activePane().activePath(),
+          workspace: () => ({
+            paths: workspaceFiles.map((entry) => entry.path),
+            headings: workspaceHeadings.map(({ text }) => text),
+            targets: linkTargetsFor(activePane().activePath()).map(({ title }) => title),
+            conflict: activePane().activeConflict(),
+          }),
           openProject: () => workbench.openView("project"),
           openReferences: () => workbench.openView("references"),
         },

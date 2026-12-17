@@ -266,6 +266,25 @@ describe("editor pane", () => {
     return { disk, readFile, write, workspace, pane: workspace.activePane() };
   }
 
+  it("rechecks descendants after a folder notification without touching similarly named siblings", async () => {
+    const { disk, pane, workspace, readFile, write } = memoryWorkspace();
+    disk.set("/w/part/a.md", "inside");
+    disk.set("/w/part-2/b.md", "sibling");
+    await pane.openPath("/w/part-2/b.md");
+    await pane.openPath("/w/part/a.md");
+    readFile.mockClear();
+    editActiveText(pane, "draft");
+    disk.delete("/w/part/a.md");
+    await workspace.refreshFiles(["/w/part"]);
+    expect(readFile).toHaveBeenCalledTimes(1);
+    expect(readFile).toHaveBeenCalledWith("/w/part/a.md");
+    expect(pane.activeConflict()).toBe(true);
+    expect(pane.activeText()).toBe("draft");
+    await workspace.flushSaves();
+    expect(write).not.toHaveBeenCalled();
+    workspace.destroy();
+  });
+
   it("holds autosave, manual save and flush until the affected tab resolves a conflict", async () => {
     const { disk, pane, workspace, write } = memoryWorkspace();
     await pane.openPath("/w/a.md");

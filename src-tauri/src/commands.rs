@@ -181,14 +181,10 @@ pub async fn clear_hot_exit(app: AppHandle, revision: String) -> Result<bool, St
 
 #[tauri::command]
 pub fn watch_folder(app: AppHandle, state: tauri::State<crate::WatcherState>, path: String) -> Result<(), String> {
-    let app2 = app.clone();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res {
-            // only signal real content/structure changes
-            if matches!(ev.kind, notify::EventKind::Modify(_) | notify::EventKind::Create(_) | notify::EventKind::Remove(_)) {
-                let paths: Vec<String> = ev.paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
-                let _ = app2.emit("fs-change", paths);
-            }
+    let root = PathBuf::from(&path);
+    let mut watcher = notify::recommended_watcher(move |event| {
+        if let Some(change) = crate::workspace_watch::change(&root, event) {
+            let _ = app.emit("fs-change", change);
         }
     })
     .map_err(|e| e.to_string())?;

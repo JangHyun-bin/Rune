@@ -3,7 +3,7 @@ import type { EditorView } from "@codemirror/view";
 import type { PathChangePlan } from "../ipc/bindings";
 import { editorState, createEditorView, type EditorMode, type EditorText } from "../editor/editor";
 import { mountSplitPreview, type SplitPreview } from "../editor/splitPreview";
-import { pathKey, samePath } from "./paths";
+import { isSameOrDescendant, pathKey, samePath } from "./paths";
 import { mountTabBar, type TabDragPayload } from "./tabBar";
 import { resolveHotExitTab, type HotExitPaneSnapshot } from "./hotExit";
 import {
@@ -630,7 +630,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   }
 
   async function refreshFiles(paths: string[]): Promise<void> {
-    const affected = tabs.tabs.filter((tab) => tab.path && paths.some((path) => samePath(path, tab.path!)));
+    const affected = tabs.tabs.filter((tab) => tab.path && paths.some((path) => isSameOrDescendant(tab.path!, path)));
     await Promise.all(affected.map(({ id: tabId, path }) => enqueueTabSave(tabId, async () => {
       const before = fileTab(path!);
       if (before?.id !== tabId) return;

@@ -8,6 +8,7 @@ mod publishing;
 mod settings;
 mod search;
 mod workspace_index;
+mod workspace_watch;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

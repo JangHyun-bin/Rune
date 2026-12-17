@@ -24,3 +24,13 @@ await withEditorFixture(async ({ folder, source, state, recovery, launch }) => {
   assert.equal(readFileSync(source, "utf8"), "# External\r\n");
   assert.equal(readFileSync(join(state, copies[0]), "utf8"), incompatible);
 });
+
+await withEditorFixture(async ({ folder, source, settings, launch }) => {
+  const part = join(folder, "Part");
+  const entry = join(part, "entry.MARKDOWN");
+  mkdirSync(part);
+  writeFileSync(source, "# Home\n");
+  writeFileSync(entry, "# Initial\n");
+  writeFileSync(settings, JSON.stringify({ locale: "en", editorMode: "source", lastFolder: folder, openTabs: [entry] }));
+  await launch("workspace.smoke.mjs", "external-files");
+});
