@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEditorPane, type EditorPaneOptions } from "./editorPane";
 import { createPaneWorkspace } from "./paneWorkspace";
+import { createSessionLifecycle } from "./sessionLifecycle";
 
 type Listener = (event: Event) => void;
 
@@ -1223,6 +1224,36 @@ describe("editor pane", () => {
     expect(writeFileIfUnchanged).not.toHaveBeenCalled();
 
     pane.destroy();
+  });
+
+  it("defers a close during a slow startup read until the early draft can be confirmed", async () => {
+    const { workspace, pane, readFile } = memoryWorkspace();
+    const layout = workspace.snapshot();
+    layout.panes[0].openTabs = ["/w/a.md"];
+    editActiveText(pane, "early draft");
+    const pending = deferred<{ status: "ok"; data: string }>();
+    readFile.mockImplementationOnce(() => pending.promise);
+    const confirmDiscard = vi.fn(async () => false);
+    const destroy = vi.fn();
+    const session = createSessionLifecycle({
+      panes: workspace, revision: () => 0, confirmDiscard, destroy,
+      recovery: { schedule: vi.fn(), flush: vi.fn(), discard: vi.fn(), isPaused: () => false },
+      windows: () => null, setInert: vi.fn(), saveSettings: vi.fn(), showError: vi.fn(),
+    });
+    session.beginRestore();
+    const restoring = workspace.restore(layout);
+    const event = { preventDefault: vi.fn() };
+    await session.close(event);
+    await session.close(event);
+    expect(event.preventDefault).toHaveBeenCalledTimes(2);
+    expect(confirmDiscard).not.toHaveBeenCalled();
+    pending.resolve({ status: "ok", data: "A" });
+    await restoring;
+    await session.markRestored();
+    expect(confirmDiscard).toHaveBeenCalledOnce();
+    expect(destroy).not.toHaveBeenCalled();
+    expect(workspace.activePane().activeText()).toBe("early draft");
+    workspace.destroy();
   });
 
   it("keeps edits typed while loading the initial workspace alongside a previous crash draft", async () => {

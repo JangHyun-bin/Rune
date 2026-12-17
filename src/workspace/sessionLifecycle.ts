@@ -12,8 +12,26 @@ export function createSessionLifecycle(options: {
   destroy: () => Promise<void>;
   showError: (error: unknown) => void;
 }) {
-  let restored = false;
+  let phase: "starting" | "restoring" | "ready" = "starting";
+  let closeRequested = false;
   let closing = false;
+
+  function beginRestore() {
+    phase = "restoring";
+  }
+
+  async function markRestored() {
+    phase = "ready";
+    if (closeRequested && !closing) {
+      closeRequested = false;
+      await shutdown();
+    }
+  }
+
+  function restoreFailed() {
+    phase = "starting";
+    closeRequested = false;
+  }
 
   async function checkpoint() {
     options.recovery.schedule();
@@ -31,23 +49,28 @@ export function createSessionLifecycle(options: {
   }
 
   async function close(event: { preventDefault(): void }) {
-    if (!closing && !restored && !options.panes.hasDirtyTabs()) return;
+    if (!closing && phase === "starting" && !options.panes.hasDirtyTabs()) return;
     event.preventDefault();
+    // Pane replacement temporarily holds drafts outside the visible tabs.
+    if (phase === "restoring") {
+      closeRequested = true;
+      return;
+    }
     if (!closing) await shutdown();
   }
 
   async function restart(install: () => Promise<void>) {
-    if (!closing && restored) await shutdown(install);
+    if (!closing && phase === "ready") await shutdown(install);
   }
 
   async function shutdown(install?: () => Promise<void>) {
     closing = true;
-    const restoredAtClose = restored;
+    const phaseAtClose = phase;
     try {
       await options.panes.flushSaves();
       const revision = options.revision();
       const checkEdits = () => {
-        if (options.revision() !== revision || restoredAtClose !== restored) throw new Error(t("error.closeEdited"));
+        if (options.revision() !== revision || phaseAtClose !== phase) throw new Error(t("error.closeEdited"));
       };
       if (!install && options.panes.hasDirtyTabs() && !(await options.confirmDiscard())) {
         closing = false;
@@ -55,7 +78,7 @@ export function createSessionLifecycle(options: {
       }
       checkEdits();
       options.setInert(true);
-      if (restoredAtClose) {
+      if (phaseAtClose === "ready") {
         await options.windows()?.prepareForShutdown();
         checkEdits();
         await options.saveSettings();
@@ -83,5 +106,5 @@ export function createSessionLifecycle(options: {
     }
   }
 
-  return { close, restart, blur, markRestored: () => { restored = true; } };
+  return { close, restart, blur, beginRestore, markRestored, restoreFailed };
 }

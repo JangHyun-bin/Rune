@@ -108,6 +108,16 @@ describe("session lifecycle", () => {
     expect(f.destroy).not.toHaveBeenCalled();
   });
 
+  it("drops a queued close after failed startup and lets the user try again", async () => {
+    const f = fixture(false);
+    f.beginRestore();
+    await f.close(f.event);
+    f.restoreFailed();
+    expect(f.calls).toEqual([]);
+    await f.close(f.event);
+    expect(f.calls).toEqual(["flush", "approve", "destroy"]);
+  });
+
   it("checkpoints even if a blur write fails", async () => {
     const f = fixture();
     f.panes.flushSaves.mockRejectedValueOnce(new Error("disk"));

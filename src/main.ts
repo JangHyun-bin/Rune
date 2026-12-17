@@ -1347,6 +1347,7 @@ async function restore(): Promise<void> {
 
   settingsSession.start(res);
   if (s.lastFolder) { await loadFolder(s.lastFolder).catch(() => {}); }
+  session.beginRestore();
   await paneWorkspace.restore(normalizePaneWorkspaceSnapshot(s.paneLayout, s.openTabs ?? []));
   let loadedRestoredFolder = false;
   if (!currentFolder) {
@@ -1361,7 +1362,6 @@ async function restore(): Promise<void> {
   }
   const recovered = await hotExitStore.start(recoveryResult);
   if (!recovered && paneWorkspace.hasDirtyTabs()) hotExitStore.schedule();
-  session.markRestored();
   if (recovered && import.meta.env.VITE_WDIO === "1") document.documentElement.dataset.wdioHotExitRecovered = "true";
   if (!activePane().activeTabId()) newDoc();
   syncActiveUI();
@@ -1506,6 +1506,7 @@ const session = createSessionLifecycle({
 void restore().then(
   () => {
     settingsSession.enable();
+    void session.markRestored();
     if (import.meta.env.VITE_WDIO === "1") {
       Object.assign(window, {
         __RUNE_EDITOR_TEST__: {
@@ -1526,6 +1527,7 @@ void restore().then(
   },
   (error) => {
     settingsSession.enable(false);
+    session.restoreFailed();
     throw error;
   },
 );
