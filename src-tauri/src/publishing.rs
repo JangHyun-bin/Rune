@@ -33,12 +33,11 @@ fn run_pandoc(input: &Path, output: &Path, format: &str) -> Result<(), String> {
         .arg(format!("--to={format}"));
     if format == "epub" {
         command.arg("--mathml");
-    } else if format == "docx" {
-        let filter = parent.join("page-break.lua");
-        fs::write(&filter, include_str!("page-break.lua"))
-            .map_err(|error| format!("write Pandoc page break filter failed: {error}"))?;
-        command.arg("--lua-filter").arg(filter);
     }
+    let filter = parent.join("publication.lua");
+    fs::write(&filter, include_str!("publication.lua"))
+        .map_err(|error| format!("write Pandoc filter failed: {error}"))?;
+    command.arg("--lua-filter").arg(filter);
     let result = command.arg("--output").arg(output).output();
     let result = match result {
         Ok(result) => result,

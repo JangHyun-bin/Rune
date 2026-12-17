@@ -1,6 +1,7 @@
 """Compare the contents of real Rune exports, ignoring ZIP times and generated IDs."""
 from base64 import b64decode
 from html.parser import HTMLParser
+import gzip
 import json
 from pathlib import Path
 import posixpath
@@ -96,9 +97,11 @@ def check_archive(archive, metadata):
         check(metadata.findtext(".//" + DC + tag) == expected, f"Invalid {tag} in {archive.filename}")
     pngs = [name for name in archive.namelist() if name.endswith(".png")]
     check(any(archive.read(name) == COVER for name in pngs), f"Missing cover in {archive.filename}")
-    diagrams = [name for name in archive.namelist() if name.endswith(".svg")]
+    diagrams = [name for name in archive.namelist() if name.endswith((".svg", ".svgz"))]
     check(len(diagrams) == 1, f"Missing diagram in {archive.filename}")
-    svg = ET.fromstring(archive.read(diagrams[0]))
+    data = archive.read(diagrams[0])
+    # Older Pandoc also uses .svgz for uncompressed image/svg+xml parts.
+    svg = ET.fromstring(gzip.decompress(data) if data.startswith(b"\x1f\x8b") else data)
     check("viewBox" in svg.attrib and svg.find(".//{*}text") is not None, "Non-portable SVG")
     check(all(word in "".join(svg.itertext()) for word in ["Draft", "Print"]), "Diagram labels")
 
@@ -114,7 +117,13 @@ def check_docx(path):
         ids = {node.get(WORD + "name") for node in doc.iter(WORD + "bookmarkStart")}
         anchors = [node.get(WORD + "anchor") for node in doc.iter(WORD + "hyperlink") if node.get(WORD + "anchor")]
         check(not set(anchors) - ids, f"Broken Word links {set(anchors) - ids}")
-        check(all(anchors.count(h) >= 2 for h in GOLDEN["headings"][:2]), "Word cross-chapter links")
+        # Word bookmark names may be generated hashes. Compare destinations
+        # of the prose links to the corresponding table-of-contents entries.
+        links = {"".join(node.itertext()).strip(): node.get(WORD + "anchor")
+                 for node in doc.iter(WORD + "hyperlink")}
+        for text, heading in [("다음 장", "Results"), ("Return to the opening", "첫 장")]:
+            check(links.get(text) in ids and links[text] == links.get(heading), f"Word target for {text}")
+        check(links["Results"] != links["첫 장"], "Word chapters share a bookmark")
         refs = [node.get(WORD + "id") for node in doc.iter(WORD + "footnoteReference")]
         definitions = {node.get(WORD + "id"): "".join(node.itertext()) for node in notes.iter(WORD + "footnote")}
         check([definitions.get(key, "").strip() for key in refs] == GOLDEN["noteText"], "Word note targets")
@@ -136,8 +145,11 @@ def check_epub(path):
         ids = {name: {n.get("id") for n in doc.iter() if n.get("id")} for name, doc in files.items()}
         text = []
         anchors = []
+        languages = {}
         for name, doc in files.items():
             text.extend(doc.find(".//{*}body").itertext())
+            for heading in doc.findall(".//{*}h1"):
+                languages["".join(heading.itertext()).strip()] = heading.get("lang")
             for node in doc.iter():
                 url = node.get("href") or node.get("src")
                 if not url or urlsplit(url).scheme:
@@ -150,6 +162,8 @@ def check_epub(path):
                     check(fragment in ids.get(target, set()), f"{name} has a dangling link {url}")
                     anchors.append(fragment)
         check_content("".join(text), "EPUB")
+        check([languages.get(h) for h in ("첫 장", "Results")] == [c[1] for c in GOLDEN["chapters"]],
+              "EPUB chapter languages")
         check(all(anchors.count(h) >= 2 for h in GOLDEN["headings"][:2]), "EPUB chapter links")
         for tag, count in [("math", 1), ("table", 1), ("img", 2)]:
             check(sum(len(doc.findall(".//{*}" + tag)) for doc in files.values()) == count, f"EPUB {tag} count")

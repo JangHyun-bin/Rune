@@ -25,6 +25,25 @@ import {
 } from "./projectExport";
 
 describe("project HTML assembly", () => {
+  it("passes both CSL notes and source notes to Pandoc without duplicate titles or forced breaks", async () => {
+    const project = createProject("Book", ["one.md", "two.md"]);
+    const { html } = await buildProjectPublication(project, [
+      { path: "one.md", markdown: "Text[^a].\n\n[^a]: From the source." },
+      { path: "two.md", markdown: "See [@author]." },
+    ], {
+      forPandoc: true,
+      pageBreakDocuments: false,
+      styledCitations: { citations: ["From CSL."], references: [], hangingIndent: false, notes: true },
+    });
+    expect(html).toContain("<title>Book</title>");
+    expect(html).not.toContain("project-title");
+    expect(html).not.toContain("rune-break-before");
+    expect(html).not.toContain("doc-backlink");
+    expect(html).toContain('<div class="rune-note" id="fn-doc-1-a">From the source.</div>');
+    expect(html).toContain('<div class="rune-note" id="rune-note-1">From CSL.</div>');
+    expect(html.match(/class="rune-noteref"/g)).toHaveLength(2);
+  });
+
   it("uses the renderer's actual heading IDs for Setext headings and nested fences", async () => {
     const { html } = await buildProjectPublication(createProject("Book", ["a.md"]), [
       { path: "a.md", markdown: "Part\n====\n\n~~~~\n~~~\n# Phantom\n~~~~\n\n  ## Part\n# Part-2" },

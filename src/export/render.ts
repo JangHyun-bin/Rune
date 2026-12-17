@@ -31,7 +31,7 @@ interface RuneRenderEnv extends RenderOptions {
 
 export interface RenderOptions {
   onHeading?: (heading: RenderedHeading) => void;
-  embedDiagrams?: boolean;
+  forPandoc?: boolean;
   idPrefix?: string;
   citationHtml?: ReadonlyMap<string, { html: string; source: string }>;
   rewriteHref?: (href: string, kind: "link" | "image") => string;
@@ -92,7 +92,7 @@ export async function renderBody(markdown: string, options: RenderOptions = {}):
         const renderId = `exp-${(options.idPrefix ?? "").replace(/[^A-Za-z0-9_-]/g, "-")}${seq++}`;
         const { svg } = await mermaid.render(renderId, code);
         // Pandoc's HTML reader lowercases SVG attributes such as viewBox.
-        const diagram = options.embedDiagrams ? embeddedDiagram(svg) : svg;
+        const diagram = options.forPandoc ? embeddedDiagram(svg) : svg;
         html = html.replace(m[0], () => `<div class="mermaid">${diagram}</div>`);
       } catch {
         html = html.replace(m[0], `<pre>${m[1]}</pre>`);
@@ -170,6 +170,7 @@ function appendFootnotes(html: string, env: RuneRenderEnv): string {
         citationHtml: env.citationHtml,
         rewriteHref: env.rewriteHref,
       }));
+      if (env.forPandoc) return `<div class="rune-note" id="fn-${scopedId(env, footnote.id)}">${body}</div>`;
       const backrefs = env.footnoteBackrefs?.get(label) ?? [`fnref-${scopedId(env, footnote.id)}`];
       const links = backrefs
         .map((refId, index) => `<a role="doc-backlink" class="footnote-backref" href="#${refId}" aria-label="Back to reference ${index + 1}">&#8617;</a>`)
@@ -180,6 +181,7 @@ function appendFootnotes(html: string, env: RuneRenderEnv): string {
     .join("\n");
 
   if (!items) return html;
+  if (env.forPandoc) return html + items;
   return `${html}<section class="footnotes" role="doc-endnotes">\n<ol>\n${items}\n</ol>\n</section>\n`;
 }
 
@@ -267,6 +269,7 @@ function footnoteRefPlugin(markdownIt: MarkdownIt): void {
     const refCount = (renderEnv.footnoteRefCounts?.get(label) ?? 0) + 1;
     renderEnv.footnoteRefCounts?.set(label, refCount);
     const scopedFootnoteId = scopedId(renderEnv, footnote.id);
+    if (renderEnv.forPandoc) return `<a class="rune-noteref" href="#fn-${scopedFootnoteId}">${number}</a>`;
     const refId = refCount === 1 ? `fnref-${scopedFootnoteId}` : `fnref-${scopedFootnoteId}-${refCount}`;
     const backrefs = renderEnv.footnoteBackrefs?.get(label) ?? [];
     backrefs.push(refId);

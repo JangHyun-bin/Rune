@@ -99,7 +99,7 @@ function buildReferences(entries: CitationEntry[]): string {
   return `<section class="project-references" role="doc-bibliography"><h2>References</h2><ol>${items}</ol></section>`;
 }
 
-function citationRenderer(library?: CitationLibrary, output?: CitationOutput) {
+function citationRenderer(library?: CitationLibrary, output?: CitationOutput, forPandoc = false) {
   const entries = new Map(library?.entries.map((entry) => [entry.key.toLocaleLowerCase(), entry]));
   const cited = new Map<string, CitationEntry>();
   const keys = new Map(output?.references.map(({ key }) => [key.toLocaleLowerCase(), key]));
@@ -138,7 +138,10 @@ function citationRenderer(library?: CitationLibrary, output?: CitationOutput) {
           const prefix = escapeHtml(markdown.slice(group.from + 1, group.items[0].from));
           const linked = key ? `<a href="#${citationReferenceId(key)}">${citation}</a>` : citation;
           html = prefix + linked;
-          if (output.notes) {
+          if (output.notes && forPandoc) {
+            notes.push(`<div class="rune-note" id="rune-note-${index}">${html}</div>`);
+            html = `<a class="rune-noteref" href="#rune-note-${index}">${index}</a>`;
+          } else if (output.notes) {
             notes.push(`<li id="rune-note-${index}">${html}</li>`);
             html = `<sup><a role="doc-noteref" href="#rune-note-${index}">${index}</a></sup>`;
           }
@@ -154,7 +157,7 @@ function citationRenderer(library?: CitationLibrary, output?: CitationOutput) {
     endMatter() {
       if (!output) return buildReferences([...cited.values()]);
       if (index !== output.citations.length) throw new Error("Unexpected formatted citation");
-      const endnotes = notes.length ? `<section role="doc-endnotes"><ol>${notes.join("\n")}</ol></section>` : "";
+      const endnotes = forPandoc ? notes.join("\n") : notes.length ? `<section role="doc-endnotes"><ol>${notes.join("\n")}</ol></section>` : "";
       if (!output.references.length) return endnotes;
       const items = output.references.map(({ key, html }) =>
         `<div id="${citationReferenceId(key)}">${html}</div>`).join("\n");
@@ -189,7 +192,7 @@ export async function buildProjectPublication(
     throw new Error("Citation style has not been processed");
   }
   const citations = options.citationLibrary || options.styledCitations
-    ? citationRenderer(options.citationLibrary, options.styledCitations) : undefined;
+    ? citationRenderer(options.citationLibrary, options.styledCitations, options.forPandoc) : undefined;
   const sections: string[] = [];
   let language = options.language;
   for (const context of contexts) {
@@ -216,7 +219,7 @@ export async function buildProjectPublication(
     const body = await renderBody(formatted?.markdown ?? context.document.markdown, {
       idPrefix: context.idPrefix, rewriteHref, citationHtml: formatted?.citationHtml,
       onHeading: (heading) => context.headings.push(heading),
-      embedDiagrams: options.forPandoc,
+      forPandoc: options.forPandoc,
     });
     const lang = documentLanguage(context.document.markdown);
     language ??= lang;
