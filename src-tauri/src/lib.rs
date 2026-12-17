@@ -192,6 +192,7 @@ pub fn run() {
             commands::load_settings,
             commands::save_settings,
             commands::load_hot_exit,
+            commands::preserve_hot_exit,
             commands::save_hot_exit,
             commands::clear_hot_exit,
             commands::watch_folder,

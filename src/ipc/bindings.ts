@@ -5,6 +5,7 @@ export type Result<T> =
   | { status: "ok"; data: T }
   | { status: "error"; error: string };
 
+export interface StoredRecovery { revision: string; snapshot: unknown; }
 export interface FileNode { name: string; path: string; isDir: boolean; children: FileNode[]; }
 export interface LayoutSettings { sidebarWidth: number | null; outlineHeight: number | null; splitRatio: number | null; }
 export type PaneLayoutNode =
@@ -66,9 +67,11 @@ export const commands = {
   listDir: (path: string) => call<FileNode[]>("list_dir", { path }),
   loadSettings: () => call<Settings>("load_settings", {}),
   saveSettings: (settings: Settings) => call<null>("save_settings", { settings }),
-  loadHotExit: () => call<unknown | null>("load_hot_exit", {}),
-  saveHotExit: (snapshot: HotExitSnapshot) => call<null>("save_hot_exit", { snapshot }),
-  clearHotExit: () => call<null>("clear_hot_exit", {}),
+  loadHotExit: () => call<StoredRecovery | null>("load_hot_exit", {}),
+  preserveHotExit: (revision: string) => call<string>("preserve_hot_exit", { revision }),
+  saveHotExit: (snapshot: HotExitSnapshot, revision: string | null) =>
+    call<string>("save_hot_exit", { snapshot, revision }),
+  clearHotExit: (revision: string) => call<boolean>("clear_hot_exit", { revision }),
   watchFolder: (path: string) => call<null>("watch_folder", { path }),
   search: (root: string, query: string, requestId: number) =>
     call<SearchResults>("search", { root, query, requestId }),

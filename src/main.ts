@@ -58,8 +58,7 @@ import { clampEditorFontScale, stepEditorFontScale, EDITOR_FONT_DEFAULT, clampUi
 import { createPaneWorkspace, type PaneWorkspace } from "./workspace/paneWorkspace";
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { normalizePaneWorkspaceSnapshot } from "./workspace/panePersistence";
-import { parseHotExitSnapshot } from "./workspace/hotExit";
-import { createHotExitStore } from "./workspace/hotExitStore";
+import { createRecoverySession } from "./workspace/recoverySession";
 import { dropZoneRect, firstMarkdownPath, hitPaneDropZone, physicalToCssPoint } from "./workspace/dropTargets";
 import { createNativeFileOpenQueue, createTabDrag, handleNativeFileDrop, type ResolvedDropTarget } from "./workspace/fileDrop";
 import { createViewRegistry } from "./workbench/viewRegistry";
@@ -828,20 +827,14 @@ const showHotExitError = (error: unknown): void => {
   console.error(message);
   errorBanner.show(tr("error.save", { msg: message }));
 };
-const hotExitStore = createHotExitStore(
-  () => paneWorkspace.hotExitSnapshot(currentFolder),
-  async (snapshot) => {
-    const result = await commands.saveHotExit(snapshot);
-    if (result.status === "error") throw new Error(result.error);
-  },
-  async () => {
-    const result = await commands.clearHotExit();
-    if (result.status === "error") throw new Error(result.error);
-  },
-  250,
-  showHotExitError,
-  false,
-);
+const hotExitStore = createRecoverySession({
+  files: commands,
+  snapshot: () => paneWorkspace.hotExitSnapshot(currentFolder),
+  restore: (snapshot) => paneWorkspace.restoreHotExit(snapshot),
+  onPreserved: (path) => errorBanner.show(tr("recovery.preserved", { path })),
+  onPaused: (msg) => errorBanner.show(tr("recovery.paused", { msg })),
+  onError: showHotExitError,
+});
 function scheduleSaveSettings() {
   settingsSaveScheduler.schedule();
 }
@@ -1570,7 +1563,6 @@ async function restore(): Promise<void> {
     commands.loadSettings(),
     commands.loadHotExit(),
   ]);
-  const recovery = recoveryResult.status === "ok" ? parseHotExitSnapshot(recoveryResult.data) : null;
   const s = res.status === "ok" ? res.data : { theme: null, lastFolder: null, openTabs: [], locale: null, editorWidth: null, editorMode: null, sidebarWidth: null, layout: null, workbenchLayout: null, viewWindowLayout: null, namedLayouts: null, activeNamedLayout: null, focusMode: null, typewriterMode: null, paneLayout: null, uiScale: null, editorFontScale: null };
   const startupTheme = s.theme === "light" || s.theme === "dark" ? s.theme : (prefersDark() ? "dark" : "light");
   document.documentElement.setAttribute("data-theme", startupTheme);
@@ -1619,16 +1611,9 @@ async function restore(): Promise<void> {
       } catch {}
     }
   }
-  if (recovery) {
-    await paneWorkspace.restoreHotExit(recovery);
-  }
+  const recovered = await hotExitStore.start(recoveryResult);
   workspaceRestored = true;
-  hotExitStore.enable(false);
-  if (recovery) {
-    hotExitStore.schedule();
-    await hotExitStore.flush().catch(showHotExitError);
-    if (import.meta.env.VITE_WDIO === "1") document.documentElement.dataset.wdioHotExitRecovered = "true";
-  }
+  if (recovered && import.meta.env.VITE_WDIO === "1") document.documentElement.dataset.wdioHotExitRecovered = "true";
   if (!activePane().activeTabId()) newDoc();
   syncActiveUI();
   if (viewWindowHost) {

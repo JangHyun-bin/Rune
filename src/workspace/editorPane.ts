@@ -560,7 +560,12 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
       });
 
       let recoveredId: string | null;
-      if (resolved.kind === "file") {
+      const prior = tab.path ? fileTab(tab.path) : undefined;
+      if (prior && tabDirty(prior)) {
+        // 복구할 pane이 없어 같은 pane으로 모인 경우 먼저 복구한 원고를 보존.
+        recoveredId = prior.currentText === tab.currentText
+          ? prior.id : restoreRecoveredUntitled(tab.currentText);
+      } else if (resolved.kind === "file") {
         recoveredId = restoreFileContents(resolved.path, resolved.savedText, resolved.currentText);
       } else if (resolved.kind === "alreadySaved") {
         recoveredId = restoreFileContents(resolved.path, resolved.currentText, resolved.currentText);

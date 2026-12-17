@@ -42,6 +42,37 @@ describe("Hot Exit store scheduler", () => {
     expect(clear).not.toHaveBeenCalled();
   });
 
+  it("keeps a bounded recovery interval while typing never pauses", async () => {
+    let text = "";
+    const save = vi.fn(async (_value: HotExitSnapshot) => {});
+    const store = createHotExitStore(() => recovered(text), save, vi.fn(), 250);
+    for (let index = 0; index < 21; index++) {
+      text += "x";
+      store.schedule();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(save).toHaveBeenCalledOnce();
+    expect(save).toHaveBeenCalledWith(recovered("x".repeat(20)));
+    await store.flush();
+    expect(save).toHaveBeenLastCalledWith(recovered(text));
+  });
+
+  it("serializes a new recovery save after a pending discard", async () => {
+    const wait = deferred();
+    const events: string[] = [];
+    const store = createHotExitStore(() => recovered("late"),
+      async () => { events.push("save"); },
+      async () => { await wait.promise; events.push("cleared"); }, 250);
+    const discarding = store.discard();
+    store.schedule();
+    const saving = store.flush();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(events).toEqual([]);
+    wait.resolve();
+    await Promise.all([discarding, saving]);
+    expect(events).toEqual(["cleared", "save"]);
+  });
+
   it("removes stale recovery data when every tab becomes clean", async () => {
     const clear = vi.fn(async () => {});
     const store = createHotExitStore(() => null, vi.fn(async () => {}), clear, 250);

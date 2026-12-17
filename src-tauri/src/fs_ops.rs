@@ -13,7 +13,7 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
 // 임시 file 쓰기와 fsync는 lock 밖에서 수행. 다른 process의 쓰기는 통제할 수 없음.
 static COMMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
+pub(crate) fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
     let parent = path.parent().ok_or_else(|| format!("invalid path: {}", path.display()))?;
     let mut temp = tempfile::Builder::new()
         .prefix(".rune-")
@@ -32,7 +32,7 @@ fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, Str
     Ok(temp)
 }
 
-fn commit_temp(path: &Path, temp: tempfile::NamedTempFile) -> Result<(), String> {
+pub(crate) fn commit_temp(path: &Path, temp: tempfile::NamedTempFile) -> Result<(), String> {
     temp.persist(path)
         .map(|_| ())
         .map_err(|e| format!("rename failed '{}': {}", path.display(), e.error))

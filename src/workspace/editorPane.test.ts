@@ -1170,6 +1170,22 @@ describe("editor pane", () => {
     pane.destroy();
   });
 
+  it("keeps both drafts when missing pane settings send two versions to the same pane", async () => {
+    const { workspace, pane, disk } = memoryWorkspace();
+    const snapshot = (id: string, currentText: string) => ({
+      id, tabs: [{ path: "/w/a.md", savedText: "A", currentText, active: true }],
+    });
+    await workspace.restoreHotExit({
+      version: 1, activePaneId: "pane-1", workspaceRoot: "/w",
+      panes: [snapshot("pane-1", "first draft"), snapshot("pane-7", "second draft")],
+    });
+    expect(pane.hotExitSnapshot()?.tabs.map(({ currentText }) => currentText))
+      .toEqual(["first draft", "second draft"]);
+    expect(pane.hotExitSnapshot()?.tabs[1].path).toBeNull();
+    expect(disk.get("/w/a.md")).toBe("A");
+    workspace.destroy();
+  });
+
   it("restores an unchanged file in place from one disk-base read", async () => {
     const host = document.createElement("div");
     const readFile = vi.fn(async () => ({ status: "ok" as const, data: "# Saved" }));

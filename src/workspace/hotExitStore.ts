@@ -9,12 +9,14 @@ export function createHotExitStore(
   startEnabled = true,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let firstEdit: number | undefined;
   let pending = false;
   let enabled = startEnabled;
   let writes = Promise.resolve();
 
   const enqueue = (): Promise<void> => {
     pending = false;
+    firstEdit = undefined;
     const value = snapshot();
     writes = writes.catch(() => {}).then(() => value ? save(value) : clear());
     return writes;
@@ -30,10 +32,13 @@ export function createHotExitStore(
       pending = true;
       cancelTimer();
       if (!enabled) return;
+      // 연속 입력 중에도 2초마다 복구본을 확보.
+      firstEdit ??= Date.now();
+      const remaining = Math.max(0, firstEdit + 2_000 - Date.now());
       timer = setTimeout(() => {
         timer = undefined;
         void enqueue().catch(onError);
-      }, delay);
+      }, Math.min(delay, remaining));
     },
     flush(): Promise<void> {
       cancelTimer();
@@ -44,8 +49,9 @@ export function createHotExitStore(
       if (!enabled) return;
       cancelTimer();
       pending = false;
-      await writes.catch(() => {});
-      await clear();
+      firstEdit = undefined;
+      writes = writes.catch(() => {}).then(clear);
+      await writes;
     },
     enable(flushPending = true): void {
       enabled = true;

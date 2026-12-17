@@ -156,18 +156,27 @@ pub fn save_settings(app: AppHandle, settings: crate::settings::Settings) -> Res
 }
 
 #[tauri::command]
-pub fn load_hot_exit(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
-    crate::hot_exit::load(&hot_exit_path(&app)?)
+pub async fn load_hot_exit(app: AppHandle) -> Result<Option<crate::hot_exit::StoredSnapshot>, String> {
+    let path = hot_exit_path(&app)?;
+    run_blocking(move || crate::hot_exit::load(&path)).await
 }
 
 #[tauri::command]
-pub fn save_hot_exit(app: AppHandle, snapshot: serde_json::Value) -> Result<(), String> {
-    crate::hot_exit::save(&hot_exit_path(&app)?, &snapshot)
+pub async fn preserve_hot_exit(app: AppHandle, revision: String) -> Result<String, String> {
+    let path = hot_exit_path(&app)?;
+    run_blocking(move || crate::hot_exit::preserve(&path, &revision)).await
 }
 
 #[tauri::command]
-pub fn clear_hot_exit(app: AppHandle) -> Result<(), String> {
-    crate::hot_exit::clear(&hot_exit_path(&app)?)
+pub async fn save_hot_exit(app: AppHandle, snapshot: serde_json::Value, revision: Option<String>) -> Result<String, String> {
+    let path = hot_exit_path(&app)?;
+    run_blocking(move || crate::hot_exit::save(&path, &snapshot, revision.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn clear_hot_exit(app: AppHandle, revision: String) -> Result<bool, String> {
+    let path = hot_exit_path(&app)?;
+    run_blocking(move || crate::hot_exit::clear(&path, &revision)).await
 }
 
 #[tauri::command]
