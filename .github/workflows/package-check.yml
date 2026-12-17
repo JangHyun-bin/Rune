@@ -14,6 +14,7 @@ on:
       - "tools/verify-windows-packages.ps1"
       - "tools/verify-rpm-install.sh"
       - "tools/verify-updater.mjs"
+      - "tools/verify-installed-update.ps1"
 
 permissions:
   contents: read
@@ -77,3 +78,27 @@ jobs:
       - name: Install and launch the RPM under Fedora
         if: runner.os == 'Linux'
         run: bash tools/verify-rpm-install.sh
+      - name: Fetch the previous updater client
+        if: runner.os != 'macOS'
+        uses: actions/checkout@v4
+        with:
+          ref: c689a37aad11d6d3ccb588cfdfb981a3a3e10a72
+          path: tools/.out/upgrade
+          persist-credentials: false
+      - name: Install dependencies for the previous client
+        if: runner.os != 'macOS'
+        working-directory: tools/.out/upgrade
+        run: npm ci
+      - name: Verify the Windows NSIS updater
+        if: runner.os == 'Windows'
+        run: node tools/verify-updater.mjs --ephemeral
+      - name: Verify the Linux AppImage updater
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          sudo apt-get install -y webkit2gtk-driver
+          cargo install tauri-driver --locked
+          dbus-run-session -- xvfb-run -a node tools/verify-updater.mjs --ephemeral

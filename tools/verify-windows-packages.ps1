@@ -39,3 +39,11 @@ if (Get-InstalledRune) { throw "MSI uninstall left the Rune executable behind." 
 $install = Start-Process -FilePath $nsis.FullName -ArgumentList "/S" -Wait -PassThru
 if ($install.ExitCode -ne 0) { throw "NSIS exited with $($install.ExitCode)." }
 Test-RuneLaunch "NSIS"
+
+# The next check starts with the released 1.0.3 installer.
+$uninstaller = "$env:LOCALAPPDATA\Rune\uninstall.exe"
+if (!(Test-Path -LiteralPath $uninstaller)) { throw 'Missing NSIS uninstaller.' }
+$uninstall = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
+if ($uninstall.ExitCode -ne 0) { throw "Uninstall exited with $($uninstall.ExitCode)." }
+for ($attempt = 0; $attempt -lt 30 -and (Get-InstalledRune); $attempt++) { Start-Sleep -Seconds 1 }
+if (Get-InstalledRune) { throw 'NSIS uninstall left the Rune executable behind.' }
