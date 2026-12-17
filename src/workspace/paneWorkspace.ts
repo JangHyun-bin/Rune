@@ -67,7 +67,7 @@ export interface PaneWorkspace {
   setSplitRatio(ratio: number): void;
   splitRatio(): number;
   snapshot(): PaneWorkspaceSnapshot;
-  restore(snapshot: PaneWorkspaceSnapshot): Promise<void>;
+  restore(snapshot: PaneWorkspaceSnapshot, policy?: { discardDrafts: boolean }): Promise<void>;
   destroy(): void;
 }
 
@@ -498,7 +498,9 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
     };
   }
 
-  async function restore(snapshot: PaneWorkspaceSnapshot): Promise<void> {
+  async function restore(snapshot: PaneWorkspaceSnapshot, policy?: { discardDrafts: boolean }): Promise<void> {
+    // Startup can spend several seconds loading the folder while the editor is already visible.
+    const drafts = policy?.discardDrafts ? null : hotExitSnapshot(null);
     for (const pane of panes.values()) pane.destroy();
     panes.clear();
     options.host.replaceChildren();
@@ -537,7 +539,8 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
     }
 
     setActivePane(targetActivePaneId);
-    options.onActiveDocumentChange();
+    if (drafts) await restoreHotExit(drafts);
+    else options.onActiveDocumentChange();
   }
 
   function destroy(): void {

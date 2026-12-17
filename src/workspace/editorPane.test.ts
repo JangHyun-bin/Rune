@@ -1225,6 +1225,25 @@ describe("editor pane", () => {
     pane.destroy();
   });
 
+  it("keeps edits typed while loading the initial workspace alongside a previous crash draft", async () => {
+    const { workspace, pane, write } = memoryWorkspace();
+    const layout = workspace.snapshot();
+    layout.panes[0].openTabs = ["/w/a.md"];
+    editActiveText(pane, "typed before startup finished");
+    await workspace.restore(layout);
+    await workspace.restoreHotExit({
+      version: 1, activePaneId: "pane-1", workspaceRoot: "/w",
+      panes: [{ id: "pane-1", tabs: [{ path: null, savedText: "", currentText: "previous draft", active: true }] }],
+    });
+    expect(workspace.activePane().tabsSnapshot().openTabs).toEqual(["/w/a.md"]);
+    expect(workspace.hotExitSnapshot("/w")?.panes[0].tabs.map((tab) => tab.currentText))
+      .toEqual(["typed before startup finished", "previous draft"]);
+    expect(write).not.toHaveBeenCalled();
+    await workspace.restore(layout, { discardDrafts: true });
+    expect(workspace.hasDirtyTabs()).toBe(false);
+    workspace.destroy();
+  });
+
   it("keeps both drafts when missing pane settings send two versions to the same pane", async () => {
     const { workspace, pane, disk } = memoryWorkspace();
     const snapshot = (id: string, currentText: string) => ({

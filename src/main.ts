@@ -639,15 +639,21 @@ function namedLayoutLabel(choice: NamedLayoutChoice): string {
 async function loadNamedLayout(value: string): Promise<boolean> {
   const layout = resolveNamedLayout(value, namedLayouts);
   if (!layout) return false;
+  let discardDrafts = false;
   if (layout.paneLayout) {
     await paneWorkspace.flushSaves();
-    if (paneWorkspace.hasDirtyTabs() && !(await confirmDialog(tr("layout.restoreTabsConfirm"), { title: "Rune", kind: "warning" }))) return false;
+    if (paneWorkspace.hasDirtyTabs()) {
+      const revision = editRevision;
+      if (!(await confirmDialog(tr("layout.restoreTabsConfirm"), { title: "Rune", kind: "warning" }))) return false;
+      if (editRevision !== revision) return false;
+      discardDrafts = true;
+    }
   }
   workbench.restore(layout.workbenchLayout);
   applySplitRatio(layout.layout.splitRatio, false);
   applyEditorWidth(layout.editorWidth, false);
   applyEditorMode(layout.editorMode, false);
-  if (layout.paneLayout) await paneWorkspace.restore(layout.paneLayout);
+  if (layout.paneLayout) await paneWorkspace.restore(layout.paneLayout, { discardDrafts });
   activeNamedLayout = value;
   syncActiveUI();
   saveSettingsNow();
@@ -1355,6 +1361,7 @@ async function restore(): Promise<void> {
     }
   }
   const recovered = await hotExitStore.start(recoveryResult);
+  if (!recovered && paneWorkspace.hasDirtyTabs()) hotExitStore.schedule();
   session.markRestored();
   if (recovered && import.meta.env.VITE_WDIO === "1") document.documentElement.dataset.wdioHotExitRecovered = "true";
   if (!activePane().activeTabId()) newDoc();
