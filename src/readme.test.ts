@@ -37,9 +37,11 @@ describe("README", () => {
     expect(readme).toContain("signs, notarizes, staples, and verifies");
   });
   it("keeps the Korean release instructions readable", () => {
-    expect(releaseWorkflow).toContain("다운로드: 아래 Assets에서 OS에 맞는 설치본을 받으세요.");
-    expect(releaseWorkflow).toContain('"알 수 없는 게시자" 경고가 표시될 수 있습니다. 릴리스 워크플로에서');
-    expect(releaseWorkflow).toContain("자동 설치와 앱 실행을 별도로 검증합니다.");
+    expect(releaseWorkflow).toContain("v1.0.3에서 올릴 때는 먼저 원고를 저장해 주세요.");
+    expect(releaseWorkflow).toContain("OS에 맞는 설치본을 선택해 주세요.");
+    expect(releaseWorkflow).toContain("Windows 설치본은 Authenticode 미서명");
+    expect(releaseWorkflow).toContain('"알 수 없는 게시자" 경고가 나타날 수 있습니다.');
+    expect(releaseWorkflow).toContain("자동 설치와 실행은 별도 검증합니다.");
   });
   it("references the Korean mirror and the hero image", () => {
     expect(readme).toContain("README.ko.md");
