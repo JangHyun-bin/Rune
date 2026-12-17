@@ -313,13 +313,12 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
   }
 
   function newPaneId(): PaneId {
-    const paneId = `pane-${nextPaneNumber}`;
-    nextPaneNumber += 1;
-    return paneId;
-  }
-
-  function restoreNextPaneNumber(value: number): void {
-    nextPaneNumber = value;
+    // A failed asynchronous split must not rewind the IDs of newer panes.
+    for (;;) {
+      if (!Number.isSafeInteger(nextPaneNumber)) nextPaneNumber = 2;
+      const id = `pane-${nextPaneNumber++}`;
+      if (!panes.has(id)) return id;
+    }
   }
 
   function setActivePane(paneId: PaneId): void {
@@ -339,9 +338,10 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
   }
 
   async function openPathInPane(paneId: PaneId, path: string): Promise<boolean> {
-    const pane = assertPane(panes, paneId);
+    const pane = panes.get(paneId);
+    if (!pane) return false;
     const opened = await tryOpenPath(pane, path);
-    if (!opened) return false;
+    if (!opened || panes.get(paneId) !== pane) return false;
     setActivePane(paneId);
     options.onActiveDocumentChange();
     options.onRequestSaveSettings();
@@ -385,16 +385,16 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
     direction: SplitDirection,
     side: "before" | "after",
   ): Promise<PaneId | null> {
-    assertPane(panes, paneId);
-    const previousNextPaneNumber = nextPaneNumber;
+    const destination = panes.get(paneId);
+    if (!destination) return null;
     const newId = newPaneId();
     const stagingHost = document.createElement("div");
     const pane = createPane(newId, stagingHost);
     const opened = await tryOpenPath(pane, path);
-    if (!opened) {
+    if (panes.get(newId) !== pane) return null;
+    if (!opened || panes.get(paneId) !== destination) {
       pane.destroy();
       panes.delete(newId);
-      restoreNextPaneNumber(previousNextPaneNumber);
       return null;
     }
 

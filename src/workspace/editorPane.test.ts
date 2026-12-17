@@ -437,6 +437,42 @@ describe("editor pane", () => {
   }
   const edge = { kind: "pane-edge", paneId: "pane-1", direction: "row", side: "after" } as const;
 
+  it("does not reuse an occupied pane id after an older split fails late", async () => {
+    const { workspace, readFile } = memoryWorkspace();
+    const pending = deferred<{ status: "error"; error: string }>();
+    readFile.mockReturnValueOnce(pending.promise);
+    const failed = workspace.splitActivePaneAndOpen("/w/missing.md", "row", "after");
+    const winner = await workspace.splitActivePaneAndOpen("/w/a.md", "row", "after");
+    editActiveText(workspace.activePane(), "kept draft");
+    pending.resolve({ status: "error", error: "missing" });
+    expect(await failed).toBeNull();
+    await workspace.splitActivePaneAndOpen("/w/b.md", "row", "after");
+    await workspace.splitActivePaneAndOpen("/w/a.md", "column", "after");
+    const ids = workspace.snapshot().panes.map(({ id }) => id);
+    expect(new Set(ids).size).toBe(ids.length);
+    workspace.setActivePane(winner!);
+    expect(workspace.activePane().activeText()).toBe("kept draft");
+    workspace.destroy();
+  });
+
+  it.each(["open", "split"])("cancels a delayed %s when the drop destination closes", async (action) => {
+    const { workspace, readFile } = memoryWorkspace();
+    await workspace.openPathInActivePane("/w/a.md");
+    await workspace.splitActivePaneAndOpen("/w/b.md", "row", "after");
+    const target = workspace.activePane();
+    const pending = deferred<{ status: "ok"; data: string }>();
+    readFile.mockReturnValueOnce(pending.promise);
+    const opening = action === "open"
+      ? workspace.openPathInPane(target.id, "/w/a.md")
+      : workspace.splitPaneAndOpen(target.id, "/w/a.md", "column", "after");
+    target.closeTab(target.activeTabId()!);
+    pending.resolve({ status: "ok", data: "A" });
+    expect(await opening).toBe(action === "open" ? false : null);
+    expect(workspace.activePane().id).toBe("pane-1");
+    expect(workspace.snapshot().panes.map(({ id }) => id)).toEqual(["pane-1"]);
+    workspace.destroy();
+  });
+
   it("moves the only dirty tab into a split without reopening disk or removing the split", async () => {
     const { pane, workspace, disk, readFile, write } = memoryWorkspace();
     await pane.openPath("/w/a.md");

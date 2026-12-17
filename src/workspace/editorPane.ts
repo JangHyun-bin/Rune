@@ -122,6 +122,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   options.host.appendChild(root);
 
   let view: EditorView | null = null;
+  let destroyed = false;
   let sourceHost = document.createElement("div");
   let splitPreview: SplitPreview | null = null;
   let splitResizerCleanup: (() => void) | null = null;
@@ -402,6 +403,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     const key = pathKey(path);
     const saving = saveAsTargets.get(key);
     if (saving) await saving;
+    if (destroyed) return false;
     const existing = fileTab(path);
     if (existing) {
       switchTo(existing.id);
@@ -409,6 +411,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     }
 
     const result = await options.readFile(path);
+    if (destroyed) return false;
     // 읽는 사이 Save As가 시작됐다면 그 결과로 열린 tab을 사용.
     if (saveAsTargets.has(key) || fileTab(path)) return openPath(path);
     if (result.status === "error") {
@@ -779,6 +782,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   }
 
   function destroy(): void {
+    destroyed = true;
     clearAllAutosaves();
     splitResizerCleanup?.();
     splitResizerCleanup = null;
