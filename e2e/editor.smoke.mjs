@@ -31,8 +31,9 @@ const history = (redo) => browser.execute((redo) => {
   const view = window.__RUNE_EDITOR_TEST__.view();
   view.focus();
   const mac = /Mac/i.test(navigator.platform);
+  const key = redo && !mac ? "y" : "z";
   view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", {
-    key: "z", code: "KeyZ", ctrlKey: !mac, metaKey: mac, shiftKey: redo,
+    key, code: "Key" + key.toUpperCase(), ctrlKey: !mac, metaKey: mac, shiftKey: mac && redo,
     bubbles: true, cancelable: true,
   }));
   return view.state.doc.toString();
