@@ -6,6 +6,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -149,7 +150,7 @@ struct IndexedDocument {
 #[derive(Debug, Clone)]
 pub struct WorkspaceIndex {
     root: PathBuf,
-    documents: Vec<IndexedDocument>,
+    documents: Vec<Arc<IndexedDocument>>,
     bytes: usize,
 }
 
@@ -162,7 +163,7 @@ impl WorkspaceIndex {
         paths.sort();
         let documents: Vec<_> = paths
             .iter()
-            .filter_map(|path| read_document(root, path))
+            .filter_map(|path| read_document(root, path).map(Arc::new))
             .collect();
         let bytes = documents.iter().map(|document| document.body.len()).sum();
         Ok(Self {
@@ -543,36 +544,49 @@ impl WorkspaceIndex {
     }
 
     pub fn updated(&self, changed_paths: &[PathBuf]) -> Result<Self, String> {
-        let mut updated = self.clone();
-        for path in changed_paths {
-            let Ok(relative) = path.strip_prefix(&self.root) else { continue; };
-            if !relative.components().all(|part| matches!(part, std::path::Component::Normal(name) if visible_component(name))) {
+        // An overflow notification has no trustworthy path list.
+        if changed_paths.is_empty() || changed_paths.iter().any(|path| path == &self.root) {
+            return Self::build(&self.root);
+        }
+        let mut paths: Vec<_> = changed_paths.iter().filter(|path| {
+            path.strip_prefix(&self.root).is_ok_and(|relative| {
+                relative.components().all(|part| matches!(part,
+                    std::path::Component::Normal(name) if visible_component(name)))
+            })
+        }).collect();
+        paths.sort_unstable();
+
+        // Both lists are ordered by path component. A folder replaces one
+        // contiguous range, including files removed since the last scan.
+        let mut documents = Vec::with_capacity(self.documents.len());
+        let mut rest = self.documents.as_slice();
+        let mut previous: Option<&Path> = None;
+        for path in paths {
+            if previous.is_some_and(|parent| path.starts_with(parent)) {
                 continue;
             }
-            if !path.exists() || path_contains_symlink(&self.root, path) {
-                updated
-                    .documents
-                    .retain(|document| !document.path.starts_with(path));
+            previous = Some(path);
+            let start = rest.partition_point(|doc| doc.path < *path);
+            documents.extend_from_slice(&rest[..start]);
+            rest = &rest[start..];
+            let removed = rest.partition_point(|doc| doc.path.starts_with(path));
+            rest = &rest[removed..];
+            if path_contains_symlink(&self.root, path) {
                 continue;
             }
             if path.is_dir() {
-                return Self::build(&self.root);
-            }
-            if !path.is_file() || !is_markdown_path(path) {
-                continue;
-            }
-            updated.documents.retain(|document| document.path != *path);
-            if let Some(document) = read_document(&self.root, path) {
-                updated.documents.push(document);
+                let mut subtree = markdown_paths(path);
+                subtree.sort_unstable();
+                documents.extend(subtree.iter().filter_map(|file| read_document(&self.root, file).map(Arc::new)));
+            } else if is_markdown_path(path) && path.is_file() {
+                if let Some(document) = read_document(&self.root, path) {
+                    documents.push(Arc::new(document));
+                }
             }
         }
-        updated.documents.sort_by(|a, b| a.path.cmp(&b.path));
-        updated.bytes = updated
-            .documents
-            .iter()
-            .map(|document| document.body.len())
-            .sum();
-        Ok(updated)
+        documents.extend_from_slice(rest);
+        let bytes = documents.iter().map(|doc| doc.body.len()).sum();
+        Ok(Self { root: self.root.clone(), documents, bytes })
     }
 
     pub fn search_under(
@@ -709,7 +723,7 @@ fn rewrite_document(body: &str, replacements: &[LinkReplacement]) -> Result<Stri
 fn path_change_plan_id(
     source: &Path,
     destination: &Path,
-    documents: &[IndexedDocument],
+    documents: &[Arc<IndexedDocument>],
     path_changes: &[PathChange],
     edits: &[PlannedDocumentEdit],
     issues: &[PathChangeIssue],
@@ -2114,6 +2128,41 @@ mod tests {
     }
 
     #[test]
+    fn a_subtree_refresh_deduplicates_events_and_does_not_read_unrelated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("chapter");
+        let other = dir.path().join("chapter-other.md");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("old.md"), "# Old").unwrap();
+        std::fs::write(&other, "# Other").unwrap();
+        let index = WorkspaceIndex::build(dir.path()).unwrap();
+        std::fs::write(&other, "# Not part of the batch").unwrap();
+        std::fs::remove_file(nested.join("old.md")).unwrap();
+        let next = nested.join("new.md");
+        std::fs::write(&next, "# New").unwrap();
+
+        let updated = index.updated(&[next.clone(), nested.clone(), next]).unwrap();
+        assert_eq!(updated.stats().documents, 2);
+        assert_eq!(updated.search("# Other").hits.len(), 1);
+        assert_eq!(updated.search("# New").hits.len(), 1);
+        assert_eq!(updated.search("# Old").hits.len(), 0);
+        assert_eq!(index.search("# Old").hits.len(), 1);
+        assert_eq!(updated.stats().bytes, "# Other# New".len());
+
+        std::fs::remove_dir_all(&nested).unwrap();
+        std::fs::write(&nested, "directory replaced by a file").unwrap();
+        assert_eq!(updated.updated(&[nested]).unwrap().stats().documents, 1);
+    }
+
+    #[test]
+    fn an_event_without_paths_rescans_after_watcher_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = WorkspaceIndex::build(dir.path()).unwrap();
+        std::fs::write(dir.path().join("new.md"), "# New").unwrap();
+        assert_eq!(index.updated(&[]).unwrap().stats().documents, 1);
+    }
+
+    #[test]
     fn rebuilds_when_a_changed_path_is_a_directory() {
         let dir = tempfile::tempdir().unwrap();
         let index = WorkspaceIndex::build(dir.path()).unwrap();
@@ -2219,6 +2268,48 @@ mod tests {
 
         assert!(result.hits.len() < 100);
         assert_eq!(checks.get(), 3);
+    }
+
+    #[test]
+    #[ignore = "manual workspace benchmark"]
+    fn measures_incremental_workspace_changes() {
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!("# Chapter\n[Source](../source.md)\n{}", "원고 paragraph.\n".repeat(80));
+        for count in [1_000, 10_000] {
+            for batch in 0..count / 100 {
+                let folder = dir.path().join(format!("part-{batch:03}"));
+                if folder.exists() { continue; }
+                std::fs::create_dir(&folder).unwrap();
+                for n in 0..100 {
+                    std::fs::write(folder.join(format!("{n:02}.md")), &body).unwrap();
+                }
+            }
+            let start = Instant::now();
+            let index = WorkspaceIndex::build(dir.path()).unwrap();
+            let build = start.elapsed();
+            let changed = dir.path().join("part-000/00.md");
+            std::fs::write(&changed, "# New headline\n").unwrap();
+            let mut samples = Vec::new();
+            for _ in 0..20 {
+                let start = Instant::now();
+                let updated = index.updated(std::slice::from_ref(&changed)).unwrap();
+                samples.push(start.elapsed());
+                assert_eq!(updated.stats().documents, count);
+                assert_eq!(updated.documents[0].title, "New headline");
+            }
+            samples.sort();
+            let start = Instant::now();
+            let updated = index.updated(&[dir.path().join("part-000")]).unwrap();
+            let subtree = start.elapsed();
+            assert_eq!(updated.stats().documents, count);
+            assert_eq!(updated.documents[0].title, "New headline");
+            std::fs::write(&changed, &body).unwrap();
+            eprintln!(
+                "documents={count} build={build:?} edit_p50={:?} edit_p95={:?} folder={subtree:?}",
+                samples[9], samples[18]
+            );
+        }
     }
 
     #[test]
