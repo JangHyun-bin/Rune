@@ -188,6 +188,35 @@ pub(crate) fn validate_publish_output(
     Ok(canonical_root)
 }
 
+pub(crate) enum PublicationSource<'a> {
+    Document,
+    Project(Option<&'a str>),
+}
+
+impl PublicationSource<'_> {
+    // Keep Rune saves out of the final manifest check and replacement.
+    // An external writer may still race the filesystem rename.
+    pub(crate) fn lock_for_commit(
+        &self,
+        root: &Path,
+        output: &Path,
+    ) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+        let guard = COMMIT_LOCK.lock().map_err(|e| e.to_string())?;
+        replaceable_file(output)?;
+        if let Self::Project(expected) = self {
+            let current = match fs::read_to_string(root.join(".rune-project.json")) {
+                Ok(value) => Some(value),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(format!("read project manifest failed: {error}")),
+            };
+            if current.as_deref() != *expected {
+                return Err("PROJECT_MANIFEST_CONFLICT".into());
+            }
+        }
+        Ok(guard)
+    }
+}
+
 /// HTML과 복사된 asset 디렉터리를 한 publication 단위로 교체한다.
 /// asset 준비가 실패하면 기존 HTML과 asset은 그대로 남는다.
 pub fn publish_html(
@@ -196,9 +225,12 @@ pub fn publish_html(
     contents: &str,
     assets: &[PublishAsset],
     protected_paths: &[String],
+    manifest_source: Option<&str>,
 ) -> Result<(), String> {
     let canonical_root = validate_publish_output(root, path, &["html"], protected_paths)?;
-    publish_html_bundle(&canonical_root, path, contents, assets, protected_paths)
+    publish_html_bundle(
+        &canonical_root, path, contents, assets, protected_paths, PublicationSource::Project(manifest_source),
+    )
 }
 
 pub fn publish_document_html(
@@ -220,7 +252,7 @@ pub fn publish_document_html(
             .filter(|root| source.starts_with(root));
         root.or_else(|| source.parent().map(Path::to_path_buf)).ok_or("Missing document directory")?
     };
-    publish_html_bundle(&asset_root, path, contents, assets, &protected)
+    publish_html_bundle(&asset_root, path, contents, assets, &protected, PublicationSource::Document)
 }
 
 fn managed_assets(path: &Path) -> bool {
@@ -235,6 +267,7 @@ fn publish_html_bundle(
     contents: &str,
     assets: &[PublishAsset],
     protected_paths: &[String],
+    source: PublicationSource,
 ) -> Result<(), String> {
     static PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = PUBLISH_LOCK.lock().map_err(|e| e.to_string())?;
@@ -283,6 +316,8 @@ fn publish_html_bundle(
         Some(staged_assets)
     };
 
+    let staged_html = stage_bytes(path, contents.as_bytes())?;
+    let guard = source.lock_for_commit(canonical_root, path)?;
     if target_assets.exists() {
         fs::rename(&target_assets, &backup_assets)
             .map_err(|error| format!("backup previous publish assets failed: {error}"))?;
@@ -296,7 +331,7 @@ fn publish_html_bundle(
         }
     }
 
-    if let Err(error) = write_text_file_atomic(path, contents) {
+    if let Err(error) = commit_temp(path, staged_html) {
         if target_assets.exists() {
             let _ = fs::remove_dir_all(&target_assets);
         }
@@ -305,6 +340,7 @@ fn publish_html_bundle(
         }
         return Err(error);
     }
+    drop(guard);
     if backup_assets.exists() {
         fs::remove_dir_all(&backup_assets)
             .map_err(|error| format!("remove previous publish assets failed: {error}"))?;
@@ -642,7 +678,7 @@ mod tests {
         let backup = dir.path().join(".Book.assets.backup");
         fs::create_dir(&backup).unwrap();
         fs::write(backup.join("notes"), "keep").unwrap();
-        let result = publish_html(dir.path(), &dir.path().join("Book.html"), "book", &[], &[]);
+        let result = publish_html(dir.path(), &dir.path().join("Book.html"), "book", &[], &[], None);
         assert!(result.is_err());
         assert_eq!(fs::read_to_string(backup.join("notes")).unwrap(), "keep");
         assert!(!dir.path().join("Book.assets").exists());
@@ -658,12 +694,12 @@ mod tests {
         publish_html(dir.path(), &output, "first", &[PublishAsset {
             source_path: source.to_string_lossy().into_owned(),
             relative_path: "doc-1/cover.png".into(),
-        }], &[]).unwrap();
+        }], &[], None).unwrap();
 
         assert_eq!(fs::read_to_string(&output).unwrap(), "first");
         assert_eq!(fs::read(output.parent().unwrap().join("Book.assets/doc-1/cover.png")).unwrap(), b"png bytes");
 
-        publish_html(dir.path(), &output, "second", &[], &[]).unwrap();
+        publish_html(dir.path(), &output, "second", &[], &[], None).unwrap();
         assert_eq!(fs::read_to_string(&output).unwrap(), "second");
         assert!(!output.parent().unwrap().join("Book.assets").exists());
     }
@@ -679,7 +715,7 @@ mod tests {
         let result = publish_html(dir.path(), &output, "replacement", &[PublishAsset {
             source_path: dir.path().join("missing.png").to_string_lossy().into_owned(),
             relative_path: "doc-1/missing.png".into(),
-        }], &[]);
+        }], &[], None);
 
         assert!(result.is_err());
         assert_eq!(fs::read_to_string(&output).unwrap(), "original");
@@ -694,7 +730,7 @@ mod tests {
         let result = publish_html(dir.path(), &dir.path().join("Book.html"), "html", &[PublishAsset {
             source_path: source.to_string_lossy().into_owned(),
             relative_path: "../escape.bin".into(),
-        }], &[]);
+        }], &[], None);
         assert!(result.is_err());
         assert!(!dir.path().join("escape.bin").exists());
     }
@@ -708,12 +744,33 @@ mod tests {
         let asset_result = publish_html(workspace.path(), &workspace.path().join("Book.html"), "html", &[PublishAsset {
             source_path: source.to_string_lossy().into_owned(),
             relative_path: "doc-1/secret.png".into(),
-        }], &[]);
-        let output_result = publish_html(workspace.path(), &outside.path().join("Book.html"), "html", &[], &[]);
+        }], &[], None);
+        let output_result = publish_html(workspace.path(), &outside.path().join("Book.html"), "html", &[], &[], None);
 
         assert!(asset_result.is_err());
         assert!(output_result.is_err());
         assert!(!outside.path().join("Book.html").exists());
+    }
+
+    #[test]
+    fn stale_or_missing_manifest_cannot_replace_an_html_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("Book.html");
+        let assets = dir.path().join("Book.assets");
+        let manifest = dir.path().join(".rune-project.json");
+        fs::write(&output, "old").unwrap();
+        fs::create_dir(&assets).unwrap();
+        fs::write(assets.join(PUBLICATION_MARKER), "Rune project assets\n").unwrap();
+        fs::write(assets.join("cover.png"), "original").unwrap();
+        fs::write(&manifest, "new branch").unwrap();
+        for expected in [None, Some("old branch")] {
+            let error = publish_html(dir.path(), &output, "new", &[], &[], expected).unwrap_err();
+            assert_eq!(error, "PROJECT_MANIFEST_CONFLICT");
+        }
+        fs::remove_file(&manifest).unwrap();
+        assert!(publish_html(dir.path(), &output, "new", &[], &[], Some("new branch")).is_err());
+        assert_eq!(fs::read_to_string(&output).unwrap(), "old");
+        assert_eq!(fs::read_to_string(assets.join("cover.png")).unwrap(), "original");
     }
 
     #[test]
@@ -725,12 +782,12 @@ mod tests {
         publish_html(dir.path(), &output, "previous", &[PublishAsset {
             source_path: cover.to_string_lossy().into_owned(),
             relative_path: "cover.png".into(),
-        }], &[]).unwrap();
+        }], &[], None).unwrap();
         for name in ["refs.bib", "custom.csl"] {
             let source = dir.path().join("Book.assets").join(name);
             fs::write(&source, b"original").unwrap();
             let protected = [source.to_string_lossy().into_owned()];
-            assert!(publish_html(dir.path(), &output, "new", &[], &protected).is_err());
+            assert!(publish_html(dir.path(), &output, "new", &[], &protected, None).is_err());
             assert_eq!(fs::read(&source).unwrap(), b"original");
             assert_eq!(fs::read(&output).unwrap(), b"previous");
         }
@@ -754,6 +811,7 @@ mod tests {
             "replacement",
             &[],
             &[document.to_string_lossy().into_owned()],
+            None,
         );
         let image_result = publish_html(
             dir.path(),
@@ -764,6 +822,7 @@ mod tests {
                 relative_path: "doc-1/cover.png".into(),
             }],
             &[],
+            None,
         );
 
         assert!(document_result.is_err());
@@ -782,7 +841,7 @@ mod tests {
         let user_file = assets.join("notes.txt");
         fs::write(&user_file, "keep").unwrap();
 
-        let result = publish_html(dir.path(), &output, "replacement", &[], &[]);
+        let result = publish_html(dir.path(), &output, "replacement", &[], &[], None);
 
         assert!(result.is_err());
         assert_eq!(fs::read_to_string(user_file).unwrap(), "keep");

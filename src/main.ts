@@ -134,6 +134,7 @@ let paneWorkspace: PaneWorkspace;
 let currentFolder: string | null = null;
 let workspaceTree: FileNode[] = [];
 let projectMove: ProjectMove | undefined;
+let projectRevision = 0;
 let folderLoad = 0;
 let treeLoad = 0;
 let { files: workspaceFiles, kinds: workspaceKinds } = workspaceEntries([]);
@@ -742,6 +743,7 @@ function viewWindowContext() {
     workspaceTree,
     workspaceFiles,
     projectMove,
+    projectRevision,
     backlinks: backlinksState,
     references: referencesState,
   };
@@ -784,7 +786,12 @@ async function handleViewWindowAction(payload: unknown): Promise<unknown> {
   if (action.type === "project-preflight" || action.type === "project-preview" || action.type === "project-publish") {
     if (typeof action.projectSource !== "string") throw new Error("Invalid project");
     const project = parseProject(action.projectSource);
-    if (action.type === "project-preflight") return preflightCurrentProject(project);
+    if (action.type === "project-preflight") {
+      if (typeof action.root !== "string" || (action.manifestSource !== null && typeof action.manifestSource !== "string")) {
+        throw new Error(tr("project.manifestConflict"));
+      }
+      return preflightCurrentProject(project, action.manifestSource, action.root);
+    }
     if (typeof action.profileId !== "string") throw new Error("Invalid publishing profile");
     const profile = project.publishing.profiles.find((candidate) => candidate.id === action.profileId);
     if (!profile) throw new Error("Publishing profile not found");
@@ -1417,8 +1424,12 @@ const workspaceChanges = createWorkspaceChangeQueue(
       if (!change.rescan && needsTreeRescan(previous, workspaceKinds, plan.paths)) {
         plan = planWorkspaceChange({ ...change, rescan: true }, previous, manifest, resources);
       }
-    } else if (plan.projectChanged) {
-      void projectPanel?.refresh(root, workspaceFiles, projectMove);
+    }
+    if (plan.projectChanged) {
+      invalidatePublication();
+      projectRevision++;
+      if (!plan.treeChanged) void projectPanel?.refresh(root, workspaceFiles, projectMove);
+      broadcastViewWindowContext();
     }
     if (plan.indexPaths.length || plan.citationsChanged) {
       referenceIndex.invalidate(plan.paths);

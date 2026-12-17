@@ -17,6 +17,7 @@ interface CheckedProject {
   source: string;
   project: RuneProject;
   inspection: ProjectInspection;
+  manifestSource: string | null;
   generation: number;
 }
 
@@ -46,11 +47,11 @@ export function createPublicationController(options: {
     }
   }
 
-  async function preflightCurrentProject(input: RuneProject) {
+  async function preflightCurrentProject(input: RuneProject, manifestSource: string | null, expectedRoot: string) {
     invalidate();
     const request = generation;
     const root = options.folder();
-    if (!root) throw new Error("No workspace folder");
+    if (!root || !samePath(root, expectedRoot)) throw new Error(tr("project.manifestConflict"));
     // 별도 창을 거치면 객체가 다시 생성되므로 직렬화한 설정과 root로 대조.
     const source = serializeProject(input);
     const project = parseProject(source);
@@ -58,7 +59,7 @@ export function createPublicationController(options: {
     const inspection = await inspectProject(project, root, files, options.drafts());
     assertCurrent(root, request);
     if (!hasFatalProjectDiagnostics(inspection.diagnostics)) {
-      checked = { root, source, project, inspection, generation: request };
+      checked = { root, source, project, inspection, manifestSource, generation: request };
     }
     return inspection.diagnostics;
   }
@@ -68,7 +69,7 @@ export function createPublicationController(options: {
       throw new Error("Project changed after preflight");
     }
     // Only the inspected settings may select a destination or output format.
-    const { project, root, inspection, generation: request } = checked;
+    const { project, root, inspection, manifestSource, generation: request } = checked;
     checked = null;
     assertCurrent(root, request);
     const profile = activePublishingProfile(project);
@@ -92,7 +93,7 @@ export function createPublicationController(options: {
       ...project.bibliography.map((path) => projectResourceAbsolutePath(root, path)),
       ...project.publishing.profiles.filter(({ csl }) => csl).map(({ csl }) => projectResourceAbsolutePath(root, csl)),
     ];
-    return { root, request, title: project.title, profile, publication, protectedPaths };
+    return { root, request, title: project.title, profile, publication, protectedPaths, manifestSource };
   }
 
   async function previewProject(project: RuneProject, selected: PublishingProfile): Promise<void> {
@@ -107,7 +108,7 @@ export function createPublicationController(options: {
 
   async function publishProject(project: RuneProject, selected: PublishingProfile): Promise<boolean> {
     try {
-      const { root, request, title, profile, publication, protectedPaths } = await render(project, selected.id, false);
+      const { root, request, title, profile, publication, protectedPaths, manifestSource } = await render(project, selected.id, false);
       if (profile.format === "pdf") {
         await printHtmlDocument(previewPublicationHtml(publication), title);
         return true;
@@ -121,12 +122,14 @@ export function createPublicationController(options: {
         if (!available.data) throw new Error(tr("project.pandocUnavailable"));
       }
       assertCurrent(root, request);
-      const output = [root, outputPath, contents, assets, protectedPaths] as const;
+      const output = [root, outputPath, contents, assets, protectedPaths, manifestSource] as const;
       const result = profile.format === "html"
         ? await commands.publishProjectHtml(...output)
         : await commands.publishProjectExternal(...output, profile.format === "docx"
           ? { pageSize: profile.pageSize, margins: profile.margins } : null);
-      if (result.status === "error") throw new Error(result.error);
+      if (result.status === "error") {
+        throw new Error(result.error === "PROJECT_MANIFEST_CONFLICT" ? tr("project.manifestConflict") : result.error);
+      }
       return true;
     } catch (error) {
       options.showError(tr("project.publishError", { msg: error instanceof Error ? error.message : String(error) }));

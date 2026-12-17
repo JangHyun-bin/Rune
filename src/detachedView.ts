@@ -258,13 +258,14 @@ function render(): void {
     } else if (viewId === "project") {
       const panel = mountProjectPanel(
         element,
-        (project) => request<ProjectDiagnostic[]>("project-preflight", projectRequest(project)),
+        (project, manifestSource, root) =>
+          request<ProjectDiagnostic[]>("project-preflight", { ...projectRequest(project), manifestSource, root }),
         (project, profile) => request<void>("project-preview", projectRequest(project, profile)),
         (project, profile) => request<boolean>("project-publish", projectRequest(project, profile)),
       );
       let lastProject = "";
       panels.set(viewId, { element, refresh: () => {
-        const key = `${context.projectMove?.planId ?? ""}\0${context.currentFolder ?? ""}\0${context.workspaceFiles.map((file) => file.path).join("\0")}`;
+        const key = `${context.projectRevision ?? 0}\0${context.projectMove?.planId ?? ""}\0${context.currentFolder ?? ""}\0${context.workspaceFiles.map((file) => file.path).join("\0")}`;
         if (lastProject !== key) { lastProject = key; void panel.refresh(context.currentFolder, context.workspaceFiles, context.projectMove); }
       }, focus: panel.focus, dispose: panel.dispose });
     } else if (viewId === "search") {

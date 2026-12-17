@@ -22,6 +22,7 @@ export interface ViewWindowContext {
   activeLine: number;
   workspaceTree: FileNode[];
   projectMove?: ProjectMove;
+  projectRevision?: number;
   workspaceFiles: Array<{ name: string; path: string }>;
   backlinks: BacklinksPanelState;
   references: ReferencesPanelState;

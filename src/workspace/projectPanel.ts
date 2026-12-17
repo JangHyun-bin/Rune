@@ -73,7 +73,7 @@ function folderName(path: string): string {
 
 export function mountProjectPanel(
   host: HTMLElement,
-  onPreflight: (project: RuneProject) => Promise<ProjectDiagnostic[]>,
+  onPreflight: (project: RuneProject, manifestSource: string | null, root: string) => Promise<ProjectDiagnostic[]>,
   onPreview: (project: RuneProject, profile: PublishingProfile) => Promise<void>,
   onPublish: (project: RuneProject, profile: PublishingProfile) => Promise<boolean>,
   requestProfileName: ProfileNamePrompt = (title, value) => promptModal({ title, value }),
@@ -124,6 +124,37 @@ export function mountProjectPanel(
     if (statusElement) statusElement.textContent = "";
   };
 
+  const projectFromDisk = (source: string | null) =>
+    source === null ? createProject(folderName(root!)) : parseProject(source);
+
+  // A filesystem event may arrive late or be coalesced with a checkout.
+  // Recheck before acting, and never replace settings the user is editing.
+  const checkManifest = async (current: () => boolean): Promise<boolean> => {
+    const previous = manifestSource;
+    const result = await loadProjectManifest(projectManifestPath(root!));
+    if (!current() || previous !== manifestSource || !project) return false;
+    if (result.status === "ok" && result.source === previous) return true;
+    clearFeedback();
+    let edited = true;
+    try {
+      edited = serializeProject(project) !== serializeProject(projectFromDisk(previous));
+    } catch { /* Incomplete input is also a local edit. */ }
+    if (edited || result.status === "error") {
+      message = t(result.status === "error" ? "project.preflightError" : "project.manifestConflict");
+    } else {
+      try {
+        project = projectFromDisk(result.source);
+        manifestSource = result.source;
+        message = t("project.manifestReloaded");
+      } catch {
+        project = null;
+        state = "invalid";
+      }
+    }
+    draw();
+    return false;
+  };
+
   const persistProject = async (value: RuneProject, successMessage: string): Promise<boolean> => {
     const request = ++operation;
     const result = await saveProjectManifest(projectManifestPath(root!), value, manifestSource);
@@ -157,6 +188,9 @@ export function mountProjectPanel(
     profileId?: string,
     rememberSuccess = false,
   ): Promise<void> => {
+    if (!project || !root) return;
+    const request = ++operation;
+    if (!await checkManifest(() => request === operation)) return;
     let value = currentProject();
     if (!value) return;
     if (profileId) value = setActivePublishingProfile(value, profileId);
@@ -167,19 +201,18 @@ export function mountProjectPanel(
       return;
     }
     const profile = activePublishingProfile(value);
-    const request = ++operation;
     project = value;
     message = "";
     diagnostics = [];
     draw();
     try {
-      const nextDiagnostics = await onPreflight(value);
+      const nextDiagnostics = await onPreflight(value, manifestSource, root);
       if (request !== operation) return;
       diagnostics = nextDiagnostics;
       const fatal = hasFatalProjectDiagnostics(diagnostics);
       message = fatal ? t("project.publishBlocked") : diagnostics.length === 0 ? t("project.diagnosticsClean") : "";
       draw();
-      if (fatal || !action) return;
+      if (fatal || !action || !await checkManifest(() => request === operation)) return;
       const completed = await action(value, profile);
       if (request !== operation) return;
       if (completed === false) {
@@ -432,9 +465,14 @@ export function mountProjectPanel(
       lastMoveId = move?.planId;
       if (root && root === nextRoot && state === "ready" && project) {
         const nextFiles = files.map((file) => projectRelativePath(nextRoot, file.path));
-        if (!moved && availableFiles.length === nextFiles.length && availableFiles.every((file, i) => file === nextFiles[i])) return;
+        const sameFiles = availableFiles.length === nextFiles.length && availableFiles.every((file, i) => file === nextFiles[i]);
         availableFiles = nextFiles;
-        if (moved) {
+        if (!moved) {
+          const request = ++load;
+          if (await checkManifest(() => request === load) && !sameFiles) draw();
+          return;
+        } else {
+          load++;
           clearFeedback();
           project = movePaths(project, root, move);
           const previous = manifestSource;
@@ -474,7 +512,7 @@ export function mountProjectPanel(
       try {
         if (result.status === "error") throw new Error("Project manifest unavailable");
         manifestSource = result.source;
-        project = result.source === null ? createProject(folderName(root)) : parseProject(result.source);
+        project = projectFromDisk(result.source);
         state = "ready";
         message = "";
       } catch {

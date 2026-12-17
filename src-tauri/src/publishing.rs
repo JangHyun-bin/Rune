@@ -20,6 +20,7 @@ pub fn publish_with_pandoc(
     html: &str,
     assets: &[PublishAsset],
     protected_paths: &[String],
+    manifest_source: Option<&str>,
     word_layout: Option<WordLayout>,
 ) -> Result<(), String> {
     publish_external_with(
@@ -28,6 +29,7 @@ pub fn publish_with_pandoc(
         html,
         assets,
         protected_paths,
+        manifest_source,
         |input, output, format| run_pandoc(input, output, format, word_layout),
     )
 }
@@ -83,6 +85,7 @@ fn publish_external_with<F>(
     html: &str,
     assets: &[PublishAsset],
     protected_paths: &[String],
+    manifest_source: Option<&str>,
     converter: F,
 ) -> Result<(), String>
 where
@@ -129,6 +132,8 @@ where
         .open(&temporary)
         .and_then(|file| file.sync_all())
         .map_err(|error| format!("sync Pandoc output failed: {error}"))?;
+    let source = fs_ops::PublicationSource::Project(manifest_source);
+    let _guard = source.lock_for_commit(&canonical_root, path)?;
     temporary
         .persist(path)
         .map_err(|error| format!("promote Pandoc output failed: {error}"))
@@ -151,6 +156,25 @@ mod tests {
     }
 
     #[test]
+    fn checkout_during_conversion_keeps_the_previous_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("Book.docx");
+        let manifest = dir.path().join(".rune-project.json");
+        fs::write(&output, b"old").unwrap();
+        fs::write(&manifest, b"first").unwrap();
+        let error = publish_external_with(
+            dir.path(), &output, "book", &[], &[], Some("first"),
+            |_, target, _| {
+                fs::write(&manifest, b"second").unwrap();
+                fs::write(target, b"new").map_err(|error| error.to_string())
+            },
+        ).unwrap_err();
+        assert_eq!(error, "PROJECT_MANIFEST_CONFLICT");
+        assert_eq!(fs::read(&output).unwrap(), b"old");
+        assert!(transient_paths(dir.path()).is_empty());
+    }
+
+    #[test]
     fn successful_conversion_atomically_replaces_the_previous_output() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("Book.docx");
@@ -162,6 +186,7 @@ mod tests {
             "<h1>Book</h1>",
             &[],
             &[],
+            None,
             |input, target, format| {
                 assert_eq!(fs::read_to_string(input).unwrap(), "<h1>Book</h1>");
                 assert_eq!(format, "docx");
@@ -180,7 +205,7 @@ mod tests {
         let output = dir.path().join("Book.docx");
         fs::write(&output, b"original").unwrap();
 
-        let result = publish_external_with(dir.path(), &output, "book", &[], &[], |_, _, _| Ok(()));
+        let result = publish_external_with(dir.path(), &output, "book", &[], &[], None, |_, _, _| Ok(()));
 
         assert!(result.unwrap_err().contains("empty output"));
         assert_eq!(fs::read(&output).unwrap(), b"original");
@@ -194,7 +219,7 @@ mod tests {
         fs::write(&output, b"old").unwrap();
 
         let result =
-            publish_external_with(dir.path(), &output, "<h1>Book</h1>", &[], &[], |_, _, _| {
+            publish_external_with(dir.path(), &output, "<h1>Book</h1>", &[], &[], None, |_, _, _| {
                 Err("conversion failed".into())
             });
 
@@ -216,6 +241,7 @@ mod tests {
             "html",
             &[],
             &[],
+            None,
             |_, _, _| panic!("converter must not run"),
         );
         let source_result = publish_external_with(
@@ -224,6 +250,7 @@ mod tests {
             "html",
             &[],
             &[source.to_string_lossy().into_owned()],
+            None,
             |_, _, _| panic!("converter must not run"),
         );
 
@@ -249,6 +276,7 @@ mod tests {
             r#"<img src="Book.assets/doc-1/cover.png">"#,
             &assets,
             &[],
+            None,
             |input, target, format| {
                 assert_eq!(format, "epub");
                 assert!(fs::read_to_string(input)
@@ -301,7 +329,7 @@ mod tests {
                 r#"{"pageSize":"Letter","margins":{"top":12.7,"right":18,"bottom":15,"left":20}}"#,
             )
             .unwrap();
-            publish_with_pandoc(workspace.path(), &output, html, &assets, &[], Some(layout))
+            publish_with_pandoc(workspace.path(), &output, html, &assets, &[], None, Some(layout))
                 .unwrap();
             assert!(fs::metadata(&output).unwrap().len() > 0);
 

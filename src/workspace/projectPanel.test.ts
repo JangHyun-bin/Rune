@@ -132,6 +132,61 @@ describe("Project View data", () => {
     expect(host.textContent).toContain("Unreadable project file: a.md");
   });
 
+  function manifestFixture() {
+    const project = createProject("Original", ["a.md", "b.md"]);
+    project.publishing.lastSuccessfulProfileId = "default";
+    const branch = createProject("New branch", ["b.md", "a.md"]);
+    branch.publishing.profiles[0].outputDirectory = "new";
+    branch.publishing.lastSuccessfulProfileId = "default";
+    const files = [{ path: "/w/a.md" }, { path: "/w/b.md" }];
+    const preflight = vi.fn().mockResolvedValue([]);
+    const publish = vi.fn().mockResolvedValue(true);
+    const panel = mountProjectPanel(host as unknown as HTMLElement, preflight, vi.fn(), publish);
+    const title = () => host.descendants().find((node) => node.className === "project-title")!;
+    pathExists.mockResolvedValue({ status: "ok", data: true });
+    readFile.mockResolvedValue({ status: "ok", data: serializeProject(project) });
+    const checkout = () => readFile.mockResolvedValue({ status: "ok", data: serializeProject(branch) });
+    return { files, panel, checkout, branch, title, preflight, publish };
+  }
+
+  it("reloads a clean project when only the manifest changes, including its chapter order and output", async () => {
+    const f = manifestFixture();
+    await f.panel.refresh("/w", f.files);
+    f.checkout();
+    await f.panel.refresh("/w", f.files);
+    expect(f.title().value).toBe("New branch");
+    await f.panel.publishAgain();
+    expect(f.publish).toHaveBeenCalledWith(f.branch, expect.objectContaining({ outputDirectory: "new" }));
+    expect(writeFileIfUnchanged).toHaveBeenCalledWith("/w/.rune-project.json", serializeProject(f.branch), expect.any(String));
+  });
+
+  it.each(["before refresh", "after refresh", "during preflight"])("keeps local settings and blocks a stale publish %s", async (when) => {
+    const f = manifestFixture();
+    await f.panel.refresh("/w", f.files);
+    f.title().value = "Local draft";
+    f.title().dispatch("input");
+    if (when === "during preflight") f.preflight.mockImplementationOnce(async () => { f.checkout(); return []; });
+    else f.checkout();
+    if (when === "after refresh") await f.panel.refresh("/w", f.files);
+    await f.panel.publishAgain();
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(writeFileIfUnchanged).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("changed outside Rune");
+    expect(f.title().value).toBe("Local draft");
+  });
+
+  it("does not publish the previous manifest after deletion or a failed disk read", async () => {
+    const f = manifestFixture();
+    await f.panel.refresh("/w", f.files);
+    readFile.mockResolvedValue({ status: "error", error: "permission denied" });
+    await f.panel.publishAgain();
+    pathExists.mockResolvedValue({ status: "ok", data: false });
+    await f.panel.publishAgain();
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(writeFileIfUnchanged).not.toHaveBeenCalled();
+    expect(f.title().value).toBe("w");
+  });
+
   it("does not overwrite a project manifest changed outside Rune", async () => {
     const original = serializeProject(createProject("Book", ["a.md"]));
     pathExists.mockResolvedValue({ status: "ok", data: true });
@@ -153,7 +208,7 @@ describe("Project View data", () => {
     const original = serializeProject(project);
     const moved = original.replaceAll("old/", "new/");
     pathExists.mockResolvedValue({ status: "ok", data: true });
-    readFile.mockResolvedValueOnce({ status: "ok", data: original }).mockResolvedValueOnce({ status: "ok", data: moved });
+    readFile.mockResolvedValueOnce({ status: "ok", data: original }).mockResolvedValue({ status: "ok", data: moved });
     const panel = mountProjectPanel(host as unknown as HTMLElement, vi.fn(), vi.fn(), vi.fn());
     await panel.refresh("/w", [{ path: "/w/old/a.md" }]);
     const title = host.descendants().find((node) => node.className === "project-title")!;
@@ -163,7 +218,7 @@ describe("Project View data", () => {
     await panel.refresh("/w", [{ path: "/w/new/a.md" }], move);
     await panel.refresh("/w", [{ path: "/w/new/a.md" }], move);
     button("Save project").dispatch("click");
-    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(readFile).toHaveBeenCalledTimes(3);
     expect(writeFileIfUnchanged).toHaveBeenCalledWith("/w/.rune-project.json", moved, moved.replace("Book", "Local title"));
   });
 

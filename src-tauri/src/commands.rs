@@ -87,9 +87,10 @@ pub async fn publish_project_html(
     contents: String,
     assets: Vec<fs_ops::PublishAsset>,
     protected_paths: Vec<String>,
+    manifest_source: Option<String>,
 ) -> Result<(), String> {
     run_blocking(move || {
-        fs_ops::publish_html(Path::new(&workspace_root), Path::new(&path), &contents, &assets, &protected_paths)
+        fs_ops::publish_html(Path::new(&workspace_root), Path::new(&path), &contents, &assets, &protected_paths, manifest_source.as_deref())
     }).await
 }
 
@@ -107,6 +108,7 @@ pub async fn publish_project_external(
     contents: String,
     assets: Vec<fs_ops::PublishAsset>,
     protected_paths: Vec<String>,
+    manifest_source: Option<String>,
     word_layout: Option<crate::publishing::WordLayout>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -116,6 +118,7 @@ pub async fn publish_project_external(
             &contents,
             &assets,
             &protected_paths,
+            manifest_source.as_deref(),
             word_layout,
         )
     })

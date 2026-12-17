@@ -59,13 +59,13 @@ export const commands = {
     call<CitationOutput>("format_project_citations", { styleXml, locale, bibliography, groups }),
   publishDocumentHtml: (workspaceRoot: string | null, sourcePath: string | null, path: string, contents: string, assets: PublishAsset[]) =>
     call<null>("publish_document_html", { workspaceRoot, sourcePath, path, contents, assets }),
-  publishProjectHtml: (workspaceRoot: string, path: string, contents: string, assets: PublishAsset[], protectedPaths: string[]) =>
-    call<null>("publish_project_html", { workspaceRoot, path, contents, assets, protectedPaths }),
+  publishProjectHtml: (workspaceRoot: string, path: string, contents: string, assets: PublishAsset[], protectedPaths: string[], manifestSource: string | null) =>
+    call<null>("publish_project_html", { workspaceRoot, path, contents, assets, protectedPaths, manifestSource }),
   pandocAvailable: () => call<boolean>("pandoc_available", {}),
   publishProjectExternal: (
     workspaceRoot: string, path: string, contents: string, assets: PublishAsset[], protectedPaths: string[],
-    wordLayout: Pick<PublishingProfile, "pageSize" | "margins"> | null,
-  ) => call<null>("publish_project_external", { workspaceRoot, path, contents, assets, protectedPaths, wordLayout }),
+    manifestSource: string | null, wordLayout: Pick<PublishingProfile, "pageSize" | "margins"> | null,
+  ) => call<null>("publish_project_external", { workspaceRoot, path, contents, assets, protectedPaths, manifestSource, wordLayout }),
   saveAsset: (docPath: string, bytes: number[], ext: string) =>
     call<string>("save_asset", { docPath, bytes, ext }),
   listDir: (path: string) => call<FileNode[]>("list_dir", { path }),
