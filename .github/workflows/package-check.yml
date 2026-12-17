@@ -1,0 +1,74 @@
+name: package-check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - "src-tauri/tauri.conf.json"
+      - ".github/workflows/package-check.yml"
+      - ".github/workflows/release.yml"
+      - "tools/verify-version.mjs"
+      - "tools/verify-production.mjs"
+      - "tools/verify-*-package*.sh"
+      - "tools/verify-windows-packages.ps1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packages:
+    name: Package and launch (${{ matrix.platform }})
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-15
+            args: "--target aarch64-apple-darwin"
+            target: aarch64-apple-darwin
+          - platform: macos-15-intel
+            args: "--target x86_64-apple-darwin"
+            target: x86_64-apple-darwin
+          - platform: windows-latest
+            args: ""
+          - platform: ubuntu-22.04
+            args: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf build-essential dbus-x11 rpm xvfb
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - run: npm ci
+      - run: node tools/verify-version.mjs --package-check
+      - name: Build production packages without updater signing or upload
+        run: npm run tauri -- build --ci ${{ matrix.args }} --config runner-tauri-package-check.conf.json -- --locked
+      - run: node tools/verify-production.mjs
+      - name: Verify macOS DMG and launch
+        if: runner.os == 'macOS'
+        run: bash tools/verify-macos-package.sh "${{ matrix.target }}" --adhoc
+      - name: Verify Windows MSI and NSIS installations and launches
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/verify-windows-packages.ps1
+      - name: Verify Linux packages and launch AppImage and DEB
+        if: runner.os == 'Linux'
+        run: bash tools/verify-linux-packages.sh

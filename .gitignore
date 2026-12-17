@@ -9,6 +9,7 @@ dist-ssr/
 build/
 out/
 tools/.out/
+/runner-tauri-*.conf.json
 
 # Rust / Tauri
 src-tauri/target/

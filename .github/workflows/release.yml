@@ -82,14 +82,7 @@ jobs:
         run: npm ci
 
       - name: Verify tag and project versions
-        run: |
-          set -euo pipefail
-          package_version="$(node -p "require('./package.json').version")"
-          tauri_version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)"
-          test "${GITHUB_REF_NAME}" = "v${package_version}"
-          test "${package_version}" = "${tauri_version}"
-          test "${package_version}" = "${cargo_version}"
+        run: node tools/verify-version.mjs --tag "$GITHUB_REF_NAME"
 
       - name: Test frontend
         run: npm test -- --run
@@ -98,16 +91,17 @@ jobs:
         run: npm audit --omit=dev --audit-level=moderate
 
       - name: Lint Rust
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Test Rust
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Test installed Pandoc integration
-        run: cargo test --manifest-path src-tauri/Cargo.toml installed_pandoc_converts_rich_fixture_to_docx_and_epub -- --ignored
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml installed_pandoc_converts_rich_fixture_to_docx_and_epub -- --ignored
 
       - name: Build frontend
         run: npm run build
+      - run: node tools/verify-production.mjs
 
   native-workbench-smoke:
     needs: verify-source
@@ -135,6 +129,8 @@ jobs:
             libappindicator3-dev \
             librsvg2-dev \
             pandoc \
+            fonts-noto-cjk \
+            poppler-utils \
             webkit2gtk-driver \
             patchelf \
             build-essential \
@@ -175,7 +171,7 @@ jobs:
         env:
           VITE_WDIO: "1"
           VITE_NATIVE_DOCKING: "1"
-        run: npm run tauri -- build --debug --no-bundle --features webdriver --config src-tauri/tauri.smoke.conf.json
+        run: npm run tauri -- build --debug --no-bundle --features webdriver --config src-tauri/tauri.smoke.conf.json -- --locked
 
       - name: Verify editor saves, tab drags, publication and crash recovery
         if: matrix.os != 'linux'
@@ -196,9 +192,10 @@ jobs:
         if: matrix.os != 'linux'
         run: npm run test:e2e:publication
 
-      - name: Verify real HTML, Word and EPUB publications on Linux
+      - name: Verify HTML, Word, EPUB and the PDF print layout on Linux
         if: matrix.os == 'linux'
         env:
+          RUNE_PRINT_CHROME: google-chrome
           LIBGL_ALWAYS_SOFTWARE: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
@@ -324,31 +321,7 @@ jobs:
 
       - name: Prepare Windows installer version
         if: matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          $version = (Get-Content package.json | ConvertFrom-Json).version
-          $segments = $version -split '-', 2
-          [int[]] $core = $segments[0] -split '\.'
-          $build = 0
-          if ($segments.Count -eq 2) {
-            if ($segments[1] -notmatch '(\d+)$') {
-              throw "Cannot derive MSI build number from $version."
-            }
-            $build = [int] $Matches[1]
-          }
-          if ($core.Count -ne 3 -or $core[0] -gt 255 -or $core[1] -gt 255 `
-              -or $core[2] -gt 65535 -or $build -gt 65535) {
-            throw "MSI version components are out of range for $version."
-          }
-          $wixVersion = "$($core[0]).$($core[1]).$($core[2]).$build"
-          $config = @{ bundle = @{ windows = @{ wix = @{ version = $wixVersion } } } }
-          $json = $config | ConvertTo-Json -Depth 5 -Compress
-          [IO.File]::WriteAllText(
-            (Join-Path $PWD 'runner-tauri-windows.conf.json'),
-            $json,
-            [Text.UTF8Encoding]::new($false)
-          )
-          Write-Host "MSI ProductVersion $wixVersion for Rune $version"
+        run: node tools/verify-version.mjs --windows-config
 
       - name: Build and upload
         uses: tauri-apps/tauri-action@v0
@@ -384,127 +357,20 @@ jobs:
           prerelease: true
           generateReleaseNotes: true
           updaterJsonPreferNsis: true
-          args: ${{ matrix.args }} ${{ matrix.config_args }}
+          args: ${{ matrix.args }} ${{ matrix.config_args }} -- --locked
 
       - name: Verify notarized macOS install and launch
         if: matrix.os == 'macos'
-        run: |
-          set -euo pipefail
-          bundle_dir="src-tauri/target/${{ matrix.target }}/release/bundle"
-          dmg="$(find "${bundle_dir}/dmg" -maxdepth 1 -name '*.dmg' -print -quit)"
-          test -n "${dmg}"
-          hdiutil verify "${dmg}"
-          mount_point="$(
-            hdiutil attach "${dmg}" -nobrowse -readonly |
-              sed -n 's|^.*\(/Volumes/.*\)$|\1|p' |
-              tail -1
-          )"
-          test -n "${mount_point}"
-          trap 'hdiutil detach "${mount_point}" || true' EXIT
-
-          source_app="${mount_point}/Rune.app"
-          installed_app="${RUNNER_TEMP}/Rune.app"
-          test -d "${source_app}"
-          ditto "${source_app}" "${installed_app}"
-          hdiutil detach "${mount_point}"
-          trap - EXIT
-
-          codesign --verify --deep --strict --verbose=2 "${installed_app}"
-          xcrun stapler validate "${installed_app}"
-          xattr -w com.apple.quarantine "0081;$(date +%s);GitHubActions;" "${installed_app}"
-          spctl --assess --type execute --verbose=4 "${installed_app}"
-
-          "${installed_app}/Contents/MacOS/rune" >"${RUNNER_TEMP}/rune-macos.log" 2>&1 &
-          app_pid=$!
-          sleep 8
-          if ! kill -0 "${app_pid}" 2>/dev/null; then
-            cat "${RUNNER_TEMP}/rune-macos.log"
-            exit 1
-          fi
-          kill "${app_pid}"
-          wait "${app_pid}" || true
+        run: bash tools/verify-macos-package.sh "${{ matrix.target }}" --notarized
 
       - name: Verify Windows install and launch
         if: matrix.os == 'windows'
         shell: pwsh
-        run: |
-          $bundleRoot = "src-tauri\target\release\bundle"
-          $installer = Get-ChildItem -LiteralPath $bundleRoot -Recurse `
-            -Filter "*-setup.exe" |
-            Select-Object -First 1
-          $msi = Get-ChildItem -LiteralPath $bundleRoot -Recurse `
-            -Filter "*.msi" |
-            Select-Object -First 1
-
-          if (-not $installer -or -not $msi) {
-            throw "Windows NSIS or MSI installer was not produced."
-          }
-          $install = Start-Process `
-            -FilePath $installer.FullName `
-            -ArgumentList "/S" `
-            -Wait `
-            -PassThru
-          if ($install.ExitCode -ne 0) {
-            throw "NSIS installer exited with $($install.ExitCode)."
-          }
-
-          $installRoots = @(
-            (Join-Path $env:LOCALAPPDATA "Rune"),
-            (Join-Path $env:ProgramFiles "Rune")
-          )
-          $app = $installRoots |
-            Where-Object { Test-Path -LiteralPath $_ } |
-            ForEach-Object {
-              Get-ChildItem -LiteralPath $_ -Recurse -Filter "rune.exe" |
-                Select-Object -First 1
-            } |
-            Select-Object -First 1
-          if (-not $app) {
-            throw "Rune executable was not found after installation."
-          }
-
-          $process = Start-Process -FilePath $app.FullName -PassThru
-          Start-Sleep -Seconds 8
-          if ($process.HasExited) {
-            throw "Rune exited during the Windows launch smoke test."
-          }
-          Stop-Process -Id $process.Id -Force
+        run: ./tools/verify-windows-packages.ps1
 
       - name: Verify Linux packages and launch
         if: matrix.os == 'linux'
-        run: |
-          set -euo pipefail
-          bundle_dir="src-tauri/target/release/bundle"
-          deb="$(find "${bundle_dir}/deb" -maxdepth 1 -name '*.deb' -print -quit)"
-          rpm_file="$(find "${bundle_dir}/rpm" -maxdepth 1 -name '*.rpm' -print -quit)"
-          appimage="$(find "${bundle_dir}/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
-          test -n "${deb}"
-          test -n "${rpm_file}"
-          test -n "${appimage}"
-
-          dpkg-deb --info "${deb}" >/dev/null
-          rpm -qpl "${rpm_file}" >/dev/null
-          chmod +x "${appimage}"
-
-          set +e
-          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a timeout 12s "${appimage}" \
-            >"${RUNNER_TEMP}/rune-linux.log" 2>&1
-          app_status=$?
-          set -e
-          if [[ "${app_status}" -ne 124 ]]; then
-            cat "${RUNNER_TEMP}/rune-linux.log"
-            exit 1
-          fi
-
-          sudo dpkg -i "${deb}"
-          set +e
-          xvfb-run -a timeout 12s rune >"${RUNNER_TEMP}/rune-deb.log" 2>&1
-          deb_status=$?
-          set -e
-          if [[ "${deb_status}" -ne 124 ]]; then
-            cat "${RUNNER_TEMP}/rune-deb.log"
-            exit 1
-          fi
+        run: bash tools/verify-linux-packages.sh
 
   verify-release-assets:
     needs: build

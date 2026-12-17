@@ -7,6 +7,10 @@ on:
       - "src/workbench/tauriDockDragAdapter.ts"
       - "src/workbench/tauriDockDragAdapter.test.ts"
       - "src/main.ts"
+      - "src/workspace/editorDrop.ts"
+      - "src/workspace/fileDrop.ts"
+      - "src/workspace/tabBar.ts"
+      - "src/workspace/paneWorkspace.ts"
       - "src-tauri/capabilities/default.json"
       - "src-tauri/capabilities/detached-view.json"
       - "src-tauri/src/native_drag.rs"
@@ -22,6 +26,10 @@ on:
       - "src/workbench/tauriDockDragAdapter.ts"
       - "src/workbench/tauriDockDragAdapter.test.ts"
       - "src/main.ts"
+      - "src/workspace/editorDrop.ts"
+      - "src/workspace/fileDrop.ts"
+      - "src/workspace/tabBar.ts"
+      - "src/workspace/paneWorkspace.ts"
       - "src-tauri/capabilities/default.json"
       - "src-tauri/capabilities/detached-view.json"
       - "src-tauri/src/native_drag.rs"
@@ -89,7 +97,7 @@ jobs:
       - name: Build native drag boundary probe
         env:
           VITE_WDIO: "1"
-        run: npm run tauri -- build --debug --no-bundle --features webdriver --config src-tauri/tauri.smoke.conf.json
+        run: npm run tauri -- build --debug --no-bundle --features webdriver --config src-tauri/tauri.smoke.conf.json -- --locked
 
       - name: Probe native drag boundary
         if: matrix.os != 'linux'

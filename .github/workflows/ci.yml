@@ -53,13 +53,15 @@ jobs:
           workspaces: "./src-tauri -> target"
 
       - run: npm ci
+      - run: node tools/verify-version.mjs
       - run: npm audit --omit=dev --audit-level=moderate
       - run: npm test -- --run
       - run: npm run build
-      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: node tools/verify-production.mjs
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Test installed Pandoc integration
-        run: cargo test --manifest-path src-tauri/Cargo.toml installed_pandoc_converts_rich_fixture_to_docx_and_epub -- --ignored
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml installed_pandoc_converts_rich_fixture_to_docx_and_epub -- --ignored
 
   native-workbench-smoke:
     strategy:
@@ -86,6 +88,8 @@ jobs:
             libappindicator3-dev \
             librsvg2-dev \
             pandoc \
+            fonts-noto-cjk \
+            poppler-utils \
             webkit2gtk-driver \
             patchelf \
             build-essential \
@@ -122,7 +126,7 @@ jobs:
         env:
           VITE_WDIO: "1"
           VITE_NATIVE_DOCKING: "1"
-        run: npm run tauri -- build --debug --no-bundle --features webdriver --config src-tauri/tauri.smoke.conf.json
+        run: npm run tauri -- build --debug --no-bundle --features webdriver --config src-tauri/tauri.smoke.conf.json -- --locked
 
       - name: Verify editor saves, tab drags, publication and crash recovery
         if: matrix.os != 'linux'
@@ -143,9 +147,10 @@ jobs:
         if: matrix.os != 'linux'
         run: npm run test:e2e:publication
 
-      - name: Verify real HTML, Word and EPUB publications on Linux
+      - name: Verify HTML, Word, EPUB and the PDF print layout on Linux
         if: matrix.os == 'linux'
         env:
+          RUNE_PRINT_CHROME: google-chrome
           LIBGL_ALWAYS_SOFTWARE: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
