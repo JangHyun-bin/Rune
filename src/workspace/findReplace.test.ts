@@ -20,6 +20,19 @@ describe("findMatches", () => {
     ]);
   });
 
+  it("keeps original UTF-16 offsets even when lowercasing changes the length", () => {
+    const text = "İA!😀a";
+    const ranges = findMatches(text, "a");
+    expect(ranges).toEqual([{ from: 1, to: 2 }, { from: 5, to: 6 }]);
+    expect(replaceAllText(text, ranges, "X")).toBe("İX!😀X");
+  });
+
+  it("treats regex syntax as literal and keeps non-overlapping ranges", () => {
+    expect(findMatches("a.[*] aX[*] a.[*]", ".[*]")).toEqual([{ from: 1, to: 5 }, { from: 13, to: 17 }]);
+    expect(findMatches("aaaa", "aa")).toEqual([{ from: 0, to: 2 }, { from: 2, to: 4 }]);
+    expect(findMatches("😀\\?", "\\?")).toEqual([{ from: 2, to: 4 }]);
+  });
+
   it("can match case-sensitively", () => {
     expect(findMatches("Alpha alpha ALPHA", "alpha", true)).toEqual([
       { from: 6, to: 11 },

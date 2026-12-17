@@ -4,6 +4,7 @@ import { autocompletion, type CompletionContext, type CompletionSource } from "@
 import { forceLinting, linter, type Diagnostic } from "@codemirror/lint";
 import type { Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { isWindowsPath, samePath } from "../workspace/paths";
 import { parseHeadings } from "./outline";
 
 export type MarkdownLinkResolution =
@@ -70,6 +71,14 @@ function normalizeRelativePath(path: string): string {
   return normalized.join("/");
 }
 
+function matchesTarget(target: LinkTarget, normalizedPath: string | null, currentPath: string | null): boolean {
+  if (normalizedPath === null) return currentPath !== null && samePath(target.path, currentPath);
+  const relative = normalizeRelativePath(target.href);
+  return isWindowsPath(target.path)
+    ? relative.toLowerCase() === normalizedPath.toLowerCase()
+    : relative === normalizedPath;
+}
+
 export function resolveMarkdownHref(
   href: string,
   targets: LinkTarget[],
@@ -84,15 +93,13 @@ export function resolveMarkdownHref(
   let path: string;
   let fragment: string;
   try {
-    path = decodeURIComponent(rawPath);
+    path = decodeURIComponent(rawPath.split("?", 1)[0]);
     fragment = decodeURIComponent(rawFragment ?? "");
   } catch {
     return { kind: "invalid" };
   }
-  const normalizedPath = normalizeRelativePath(path);
-  let matches = targets.filter((target) => path
-    ? normalizeRelativePath(target.href) === normalizedPath
-    : target.path === currentPath);
+  const normalizedPath = path ? normalizeRelativePath(path) : null;
+  let matches = targets.filter((target) => matchesTarget(target, normalizedPath, currentPath));
   if (!path && matches.length === 0 && currentPath && currentMarkdown !== null) {
     matches = [activeTarget(currentMarkdown, currentPath)];
   }
@@ -100,7 +107,7 @@ export function resolveMarkdownHref(
   if (matches.length > 1) return { kind: "ambiguous" };
   const target = matches[0];
   if (!fragment) return { kind: "resolved", path: target.path, line: null };
-  const sourceHeadings = currentMarkdown !== null && target.path === currentPath
+  const sourceHeadings = currentMarkdown !== null && currentPath !== null && samePath(target.path, currentPath)
     ? parseHeadings(currentMarkdown)
     : target.headings;
   const headings = sourceHeadings.filter(
@@ -126,25 +133,23 @@ export function markdownLinkCompletions(
     return {
       from: position - value.length,
       options: targets
-        .filter((target) => target.path !== currentPath)
+        .filter((target) => currentPath === null || !samePath(target.path, currentPath))
         .map((target) => ({
           label: target.href,
-          apply: target.href.replace(/ /g, "%20"),
+          apply: target.href.replace(/[ %?#()]/g, (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase()),
           detail: target.title,
         })),
     };
   }
   let path: string;
   try {
-    path = decodeURIComponent(value.slice(0, hash));
+    path = decodeURIComponent(value.slice(0, hash).split("?", 1)[0]);
   } catch {
     return { from: position, options: [] };
   }
-  const normalizedPath = normalizeRelativePath(path);
-  const indexedTarget = targets.find((candidate) => path
-    ? normalizeRelativePath(candidate.href) === normalizedPath
-    : candidate.path === currentPath);
-  const target = indexedTarget?.path === currentPath
+  const normalizedPath = path ? normalizeRelativePath(path) : null;
+  const indexedTarget = targets.find((target) => matchesTarget(target, normalizedPath, currentPath));
+  const target = indexedTarget && currentPath !== null && samePath(indexedTarget.path, currentPath)
     ? activeTarget(text, currentPath)
     : indexedTarget ?? (!path && currentPath ? activeTarget(text, currentPath) : undefined);
   if (!target) return { from: position, options: [] };
@@ -159,7 +164,7 @@ export function markdownLinkCompletions(
 }
 
 function isDocumentHref(href: string): boolean {
-  const path = href.split("#", 1)[0].replace(/^<|>$/g, "").toLocaleLowerCase();
+  const path = href.split(/[?#]/, 1)[0].replace(/^<|>$/g, "").toLocaleLowerCase();
   return path === "" || path.endsWith(".md") || path.endsWith(".markdown");
 }
 

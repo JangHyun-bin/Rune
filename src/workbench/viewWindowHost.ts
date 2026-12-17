@@ -1,3 +1,4 @@
+import type { ProjectMove } from "../workspace/projectPanel";
 import type { FileNode } from "../ipc/bindings";
 import type { BacklinksPanelState } from "../workspace/backlinksPanel";
 import type { ReferencesPanelState } from "../workspace/referencesPanel";
@@ -20,6 +21,7 @@ export interface ViewWindowContext {
   activeMarkdown: string | null;
   activeLine: number;
   workspaceTree: FileNode[];
+  projectMove?: ProjectMove;
   workspaceFiles: Array<{ name: string; path: string }>;
   backlinks: BacklinksPanelState;
   references: ReferencesPanelState;
@@ -718,6 +720,11 @@ export function createViewWindowHost(options: ViewWindowHostOptions) {
       return windows.has(label);
     },
 
+    hasActiveView(id: WorkbenchViewId): boolean {
+      return [...windows.values()].some((detached) =>
+        detached.transfer.groups.some((projected) => projected.group.activeViewId === id));
+    },
+
     detachedWindows(): string[] {
       return [...windows.keys()];
     },
@@ -725,6 +732,7 @@ export function createViewWindowHost(options: ViewWindowHostOptions) {
     layoutSnapshot,
 
     async broadcastContext(): Promise<void> {
+      if (windows.size === 0) return;
       const context = options.context();
       await Promise.all([...windows.keys()].map((label) =>
         options.adapter.emitTo(label, "rune:view-window-context", context)));

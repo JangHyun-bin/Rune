@@ -40,21 +40,12 @@ pub fn search_files_until(
         if is_canceled() {
             return SearchResults { hits, truncated: false };
         }
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
+        for (p, is_dir) in crate::fs_ops::workspace_entries(&dir) {
             if is_canceled() {
                 return SearchResults { hits, truncated: false };
             }
-            let p = e.path();
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || ["node_modules", "target", ".git"].contains(&name.as_str()) {
-                continue;
-            }
-            if p.is_dir() {
+            if is_dir {
                 stack.push(p);
-                continue;
-            }
-            if !matches!(p.extension().and_then(|x| x.to_str()), Some("md") | Some("markdown")) {
                 continue;
             }
             let Ok(content) = std::fs::read_to_string(&p) else { continue };

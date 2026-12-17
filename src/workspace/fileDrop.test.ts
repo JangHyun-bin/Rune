@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createNativeFileOpenQueue, handleInternalTabDrop, handleNativeFileDrop } from "./fileDrop";
+import { hitPaneDropZone } from "./dropTargets";
+import { createNativeFileOpenQueue, createTabDrag, handleNativeFileDrop } from "./fileDrop";
 
 describe("native file open queue", () => {
   it("keeps drained startup paths ahead of a live open-file event", async () => {
@@ -101,96 +102,76 @@ describe("native file drop", () => {
   });
 });
 
-describe("internal tab drop", () => {
-  it("splits a pane from an edge target and moves the source tab (closes it)", async () => {
-    const splitInPane = vi.fn(async () => "pane-2");
-    const closeTab = vi.fn();
+describe("internal tab drag", () => {
+  const source = { paneId: "pane-1", tabId: "a", path: "/w/a.md", duplicate: false, startX: 20, startY: 10 };
+  const mouseup = { clientX: 300, clientY: 300, ctrlKey: false, metaKey: false };
 
-    await expect(handleInternalTabDrop({
-      payload: { paneId: "pane-1", tabId: "tab-a", path: "C:/w/a.md", duplicate: false, startX: 0, startY: 0 },
-      target: { kind: "pane-edge", paneId: "pane-1", direction: "row", side: "after" },
-      openInPane: vi.fn(),
-      splitInPane,
-      closeTab,
-    })).resolves.toBe(true);
-
-    expect(splitInPane).toHaveBeenCalledWith("pane-1", "C:/w/a.md", "row", "after");
-    expect(closeTab).toHaveBeenCalledWith("pane-1", "tab-a");
-  });
-
-  it("keeps the source tab open when duplicating (Ctrl/Cmd drag)", async () => {
-    const closeTab = vi.fn();
-
-    await handleInternalTabDrop({
-      payload: { paneId: "pane-1", tabId: "tab-a", path: "C:/w/a.md", duplicate: true, startX: 0, startY: 0 },
-      target: { kind: "pane-edge", paneId: "pane-1", direction: "column", side: "before" },
-      openInPane: vi.fn(),
-      splitInPane: vi.fn(async () => "pane-2"),
-      closeTab,
+  function setup() {
+    const preview = vi.fn();
+    const hide = vi.fn();
+    const drop = vi.fn(async () => true);
+    const rect = { left: 0, top: 0, width: 800, height: 600 };
+    const drag = createTabDrag({
+      resolve: (point, last) => ({
+        paneId: source.paneId,
+        ...hitPaneDropZone(rect, point, { previous: last?.kind === "pane-edge" ? last : null }),
+      }),
+      preview, hide, drop,
     });
+    return { drag, preview, hide, drop };
+  }
 
-    expect(closeTab).not.toHaveBeenCalled();
+  it("keeps the last edge preview through mouseup at the hysteresis boundary", async () => {
+    const { drag, preview, hide, drop } = setup();
+    drag.start(source);
+    drag.move({ clientX: 240, clientY: 300 });
+    drag.move(mouseup);
+    const edge = { kind: "pane-edge", paneId: "pane-1", direction: "row", side: "before" };
+    expect(preview).toHaveBeenLastCalledWith(edge);
+    expect(await drag.end(mouseup)).toBe(true);
+    expect(drop).toHaveBeenCalledWith(source, edge);
+    expect(hide).toHaveBeenCalledOnce();
+    expect(await drag.end(mouseup)).toBe(false);
   });
 
-  it("moves the tab to a different pane's center", async () => {
-    const openInPane = vi.fn(async () => true);
-    const closeTab = vi.fn();
-
-    await expect(handleInternalTabDrop({
-      payload: { paneId: "pane-1", tabId: "tab-a", path: "C:/w/a.md", duplicate: false, startX: 0, startY: 0 },
-      target: { kind: "pane-center", paneId: "pane-2" },
-      openInPane,
-      splitInPane: vi.fn(),
-      closeTab,
-    })).resolves.toBe(true);
-
-    expect(openInPane).toHaveBeenCalledWith("pane-2", "C:/w/a.md");
-    expect(closeTab).toHaveBeenCalledWith("pane-1", "tab-a");
+  it("accepts WebKit drags reporting zero buttons throughout but cancels a lost release", async () => {
+    const { drag, drop } = setup();
+    drag.start(source);
+    drag.move({ clientX: 240, clientY: 300, buttons: 0 });
+    expect(await drag.end(mouseup)).toBe(true);
+    drag.start(source);
+    drag.move({ clientX: 240, clientY: 300, buttons: 1 });
+    drag.move({ clientX: 240, clientY: 300, buttons: 0 });
+    expect(await drag.end(mouseup)).toBe(false);
+    expect(drop).toHaveBeenCalledOnce();
   });
 
-  it("does nothing when dropped back on its own pane's center", async () => {
-    const openInPane = vi.fn();
-    const closeTab = vi.fn();
-
-    await expect(handleInternalTabDrop({
-      payload: { paneId: "pane-1", tabId: "tab-a", path: "C:/w/a.md", duplicate: false, startX: 0, startY: 0 },
-      target: { kind: "pane-center", paneId: "pane-1" },
-      openInPane,
-      splitInPane: vi.fn(),
-      closeTab,
-    })).resolves.toBe(false);
-
-    expect(openInPane).not.toHaveBeenCalled();
-    expect(closeTab).not.toHaveBeenCalled();
+  it("uses the modifier at release and recomputes a changed pointer position", async () => {
+    const { drag, drop } = setup();
+    drag.start(source);
+    drag.move({ clientX: 240, clientY: 300 });
+    await drag.end({ ...mouseup, clientX: 780, metaKey: true });
+    expect(drop).toHaveBeenCalledWith({ ...source, duplicate: true }, {
+      kind: "pane-edge", paneId: source.paneId, direction: "row", side: "after",
+    });
   });
 
-  it("does nothing for an untitled tab with no path", async () => {
-    const splitInPane = vi.fn();
-    const closeTab = vi.fn();
-
-    await expect(handleInternalTabDrop({
-      payload: { paneId: "pane-1", tabId: "tab-a", path: null, duplicate: false, startX: 0, startY: 0 },
-      target: { kind: "pane-edge", paneId: "pane-1", direction: "row", side: "after" },
-      openInPane: vi.fn(),
-      splitInPane,
-      closeTab,
-    })).resolves.toBe(false);
-
-    expect(splitInPane).not.toHaveBeenCalled();
-    expect(closeTab).not.toHaveBeenCalled();
-  });
-
-  it("does not close the source tab when the split fails", async () => {
-    const closeTab = vi.fn();
-
-    await expect(handleInternalTabDrop({
-      payload: { paneId: "pane-1", tabId: "tab-a", path: "C:/w/a.md", duplicate: false, startX: 0, startY: 0 },
-      target: { kind: "pane-edge", paneId: "pane-1", direction: "row", side: "after" },
-      openInPane: vi.fn(),
-      splitInPane: vi.fn(async () => null),
-      closeTab,
-    })).resolves.toBe(false);
-
-    expect(closeTab).not.toHaveBeenCalled();
+  it("ignores clicks, untitled documents, canceled drags and its own center", async () => {
+    const { drag, drop, preview } = setup();
+    drag.start(source);
+    drag.move({ clientX: 24, clientY: 10 });
+    expect(await drag.end(mouseup)).toBe(false);
+    drag.start({ ...source, path: null });
+    drag.move(mouseup);
+    expect(await drag.end(mouseup)).toBe(false);
+    expect(preview).not.toHaveBeenCalled();
+    drag.start(source);
+    drag.move({ clientX: 240, clientY: 300 });
+    drag.cancel();
+    expect(await drag.end(mouseup)).toBe(false);
+    drag.start(source);
+    drag.move({ ...mouseup, clientX: 400 });
+    expect(await drag.end({ ...mouseup, clientX: 400 })).toBe(false);
+    expect(drop).not.toHaveBeenCalled();
   });
 });

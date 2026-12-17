@@ -1,3 +1,6 @@
+import { markdownLanguage } from "@codemirror/lang-markdown";
+import type { StyledCitation } from "../ipc/bindings";
+
 export interface CitationEntry {
   key: string;
   type: string;
@@ -151,57 +154,62 @@ export function projectResourceAbsolutePath(root: string, relativePath: string):
   return `${root.replace(/[\\/]$/, "")}${separator}${relativePath.replace(/[\\/]/g, separator)}`;
 }
 
-function inlineCodeRanges(line: string): [number, number][] {
-  const ranges: [number, number][] = [];
-  for (let start = line.indexOf("`"); start >= 0;) {
-    const end = line.indexOf("`", start + 1);
-    if (end < 0) break;
-    ranges.push([start, end + 1]);
-    start = line.indexOf("`", end + 1);
-  }
-  return ranges;
+export function findCitationGroups(markdown: string): CitationGroup[] {
+  if (!markdown.includes("@") || !markdown.includes("[")) return [];
+  const groups: CitationGroup[] = [];
+  const metadata = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?^(?:---|\.\.\.)[ \t]*\r?$/m.exec(markdown);
+  const metadataEnd = metadata?.index === 0 ? metadata[0].length : 0;
+  const math = markdown.matchAll(/\$\$[^$]+?\$\$|(?<!\$)\$[^$\n]+?\$(?!\$)/g);
+  let span = math.next().value;
+  let line = 1;
+  let offset = 0;
+  const tree = markdownLanguage.parser.parse(markdown);
+  const cursor = tree.cursor();
+  do {
+    if (cursor.name !== "Link" || cursor.from < metadataEnd) continue;
+    const { from, to, node } = cursor;
+    if (node.getChild("URL") || node.getChild("LinkLabel") || node.parent?.name === "Image") continue;
+    const source = markdown.slice(from, to);
+    if (!/^\[[^\[\]\r\n]*@[^\[\]\r\n]*\]$/.test(source)) continue;
+    while (span && span.index! + span[0].length <= from) span = math.next().value;
+    if (span && span.index! < from) continue;
+    for (; offset < from; offset++) if (markdown[offset] === "\n") line++;
+    const items: CitationItem[] = [];
+    for (const match of source.matchAll(/(-?)@([A-Za-z0-9][\w:.#$%&+?<>~/.-]*)/g)) {
+      if (!/[\s[;,(]/.test(source[match.index! - 1])) continue;
+      const start = from + match.index!;
+      items.push({
+        key: match[2],
+        suppressAuthor: match[1] === "-",
+        from: start,
+        to: start + match[0].length,
+        line,
+      });
+    }
+    if (items.length) groups.push({ from, to, line, items });
+  } while (cursor.next());
+  return groups;
 }
 
-export function findCitationGroups(markdown: string): CitationGroup[] {
-  const groups: CitationGroup[] = [];
-  let offset = 0;
-  let fence: string | null = null;
-  const lines = markdown.split(/\r?\n/);
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-    const line = lines[lineIndex];
-    const fenceMatch = line.match(/^\s*(```+|~~~+)/);
-    if (fenceMatch) {
-      fence = fence ? null : fenceMatch[1][0];
-      offset += line.length + 1;
-      continue;
+// CSL에 전달할 수 없는 locator나 중간 수식어를 조용히 버리지 않도록 검사.
+export function citationRequest(markdown: string, group: CitationGroup, keys: ReadonlyMap<string, string>): StyledCitation[] | null {
+  const result: StyledCitation[] = [];
+  for (const [index, item] of group.items.entries()) {
+    const next = group.items[index + 1];
+    let suffix = markdown.slice(item.to, next?.from ?? group.to - 1).trim();
+    if (next) {
+      if (!suffix.endsWith(";")) return null;
+      suffix = suffix.slice(0, -1).trim();
     }
-    if (fence) {
-      offset += line.length + 1;
-      continue;
-    }
-    const code = inlineCodeRanges(line);
-    const groupPattern = /\[[^\]\r\n]*@[^\]\r\n]*\]/g;
-    for (let groupMatch = groupPattern.exec(line); groupMatch; groupMatch = groupPattern.exec(line)) {
-      const localFrom = groupMatch.index;
-      const localTo = localFrom + groupMatch[0].length;
-      if (code.some(([from, to]) => localFrom >= from && localTo <= to)) continue;
-      const items: CitationItem[] = [];
-      const itemPattern = /(-?)@([A-Za-z0-9][\w:.#$%&+?<>~/.-]*)/g;
-      for (let itemMatch = itemPattern.exec(groupMatch[0]); itemMatch; itemMatch = itemPattern.exec(groupMatch[0])) {
-        const from = offset + localFrom + itemMatch.index;
-        items.push({
-          key: itemMatch[2],
-          suppressAuthor: itemMatch[1] === "-",
-          from,
-          to: from + itemMatch[0].length,
-          line: lineIndex + 1,
-        });
-      }
-      if (items.length) groups.push({ from: offset + localFrom, to: offset + localTo, line: lineIndex + 1, items });
-    }
-    offset += line.length + 1;
+    const page = suffix.match(/^,\s*(?:pp?\.\s*)?(\d[\d\s,–—-]*)$/i)?.[1]?.trim();
+    if (suffix && !page) return null;
+    result.push({
+      key: keys.get(item.key.toLocaleLowerCase()) ?? item.key,
+      suppressAuthor: item.suppressAuthor,
+      ...(page && { page }),
+    });
   }
-  return groups;
+  return result;
 }
 
 function authors(entry: CitationEntry): string[] {
@@ -231,36 +239,4 @@ export function referenceText(entry: CitationEntry): string {
 export function citationReferenceId(key: string): string {
   const safe = key.replace(/[^A-Za-z0-9_-]/g, (character) => `-${character.charCodeAt(0).toString(16)}-`);
   return `rune-reference-${safe || "entry"}`;
-}
-
-export function renderCitationMarkdown(
-  markdown: string,
-  entries: CitationEntry[],
-): { markdown: string; cited: CitationEntry[] } {
-  const byKey = new Map(entries.map((entry) => [entry.key.toLocaleLowerCase(), entry]));
-  const groups = findCitationGroups(markdown);
-  const cited: CitationEntry[] = [];
-  const seen = new Set<string>();
-  for (const group of groups) {
-    for (const item of group.items) {
-      const entry = byKey.get(item.key.toLocaleLowerCase());
-      const key = entry?.key.toLocaleLowerCase();
-      if (entry && key && !seen.has(key)) {
-        seen.add(key);
-        cited.push(entry);
-      }
-    }
-  }
-  let rendered = markdown;
-  for (const group of [...groups].reverse()) {
-    // ponytail: standard single-line groups only; use a CSL processor when locator-perfect rendering is required.
-    const items = group.items.map((item) => {
-      const entry = byKey.get(item.key.toLocaleLowerCase());
-      if (!entry) return `[@${item.key}]`;
-      const label = item.suppressAuthor ? entry.fields.year || citationLabel(entry) : citationLabel(entry);
-      return `[${label}](#${citationReferenceId(entry.key)})`;
-    });
-    rendered = `${rendered.slice(0, group.from)}(${items.join("; ")})${rendered.slice(group.to)}`;
-  }
-  return { markdown: rendered, cited };
 }

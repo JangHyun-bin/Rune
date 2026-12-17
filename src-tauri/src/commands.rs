@@ -11,51 +11,86 @@ pub fn path_exists(path: String) -> Result<bool, String> {
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub fn read_file(path: String) -> Result<String, String> {
-    fs_ops::read_text_file(&PathBuf::from(path))
+async fn run_blocking<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn list_dir(path: String) -> Result<Vec<crate::fs_ops::FileNode>, String> {
-    let p = std::path::PathBuf::from(&path);
-    if !p.is_dir() { return Err(format!("폴더가 아님: {path}")); }
-    Ok(crate::fs_ops::scan_dir(&p, 0))
+pub async fn read_file(path: String) -> Result<String, String> {
+    run_blocking(move || fs_ops::read_text_file(Path::new(&path))).await
 }
 
 #[tauri::command]
-pub fn write_file(path: String, contents: String) -> Result<(), String> {
-    fs_ops::write_text_file_atomic(&PathBuf::from(path), &contents)
+pub async fn list_dir(path: String) -> Result<Vec<crate::fs_ops::FileNode>, String> {
+    run_blocking(move || {
+        let root = Path::new(&path);
+        if !root.is_dir() { return Err(format!("Not a directory: {path}")); }
+        Ok(fs_ops::scan_dir(root))
+    }).await
 }
 
 #[tauri::command]
-pub fn write_file_if_unchanged(
+pub async fn write_file(path: String, contents: String) -> Result<(), String> {
+    run_blocking(move || fs_ops::write_text_file_atomic(Path::new(&path), &contents)).await
+}
+
+#[tauri::command]
+pub async fn write_file_if_unchanged(
     path: String,
     expected_contents: Option<String>,
     contents: String,
 ) -> Result<bool, String> {
-    fs_ops::write_text_file_if_unchanged(
-        &PathBuf::from(path),
-        expected_contents.as_deref(),
-        &contents,
-    )
+    run_blocking(move || {
+        fs_ops::write_text_file_if_unchanged(Path::new(&path), expected_contents.as_deref(), &contents)
+    }).await
 }
 
 #[tauri::command]
-pub fn publish_project_html(
+pub async fn format_project_citations(
+    style_xml: Option<String>,
+    locale: String,
+    bibliography: Vec<String>,
+    groups: Vec<Vec<crate::citations::Cite>>,
+) -> Result<crate::citations::CitationOutput, String> {
+    run_blocking(move || {
+        crate::citations::format(style_xml, locale, bibliography, groups)
+    }).await
+}
+
+#[tauri::command]
+pub async fn publish_document_html(
+    workspace_root: Option<String>,
+    source_path: Option<String>,
+    path: String,
+    contents: String,
+    assets: Vec<fs_ops::PublishAsset>,
+) -> Result<(), String> {
+    run_blocking(move || {
+        fs_ops::publish_document_html(
+            workspace_root.as_deref().map(Path::new),
+            source_path.as_deref().map(Path::new),
+            Path::new(&path),
+            &contents,
+            &assets,
+        )
+    }).await
+}
+
+#[tauri::command]
+pub async fn publish_project_html(
     workspace_root: String,
     path: String,
     contents: String,
     assets: Vec<fs_ops::PublishAsset>,
     protected_paths: Vec<String>,
 ) -> Result<(), String> {
-    fs_ops::publish_html(
-        &PathBuf::from(workspace_root),
-        &PathBuf::from(path),
-        &contents,
-        &assets,
-        &protected_paths,
-    )
+    run_blocking(move || {
+        fs_ops::publish_html(Path::new(&workspace_root), Path::new(&path), &contents, &assets, &protected_paths)
+    }).await
 }
 
 #[tauri::command]
@@ -197,7 +232,7 @@ fn current_workspace_index(
     state: &tauri::State<'_, crate::WorkspaceIndexState>,
     root: &str,
 ) -> Result<Arc<crate::workspace_index::WorkspaceIndex>, String> {
-    let index = state.0.lock().map_err(|error| error.to_string())?
+    let index = state.current.lock().map_err(|error| error.to_string())?
         .clone().ok_or("workspace index is not ready")?;
     if index.root() != Path::new(root) {
         return Err("workspace index belongs to a different folder".into());
@@ -210,11 +245,12 @@ pub async fn rebuild_workspace_index(
     state: tauri::State<'_, crate::WorkspaceIndexState>,
     root: String,
 ) -> Result<crate::workspace_index::IndexStats, String> {
+    let _writer = state.writer.lock().await;
     let index = tauri::async_runtime::spawn_blocking(move || {
         crate::workspace_index::WorkspaceIndex::build(Path::new(&root))
     }).await.map_err(|error| error.to_string())??;
     let stats = index.stats();
-    *state.0.lock().map_err(|error| error.to_string())? = Some(Arc::new(index));
+    *state.current.lock().map_err(|error| error.to_string())? = Some(Arc::new(index));
     Ok(stats)
 }
 
@@ -224,13 +260,14 @@ pub async fn update_workspace_index(
     root: String,
     paths: Vec<String>,
 ) -> Result<crate::workspace_index::IndexStats, String> {
+    let _writer = state.writer.lock().await;
     let index = current_workspace_index(&state, &root)?;
     let source = index.clone();
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let updated = tauri::async_runtime::spawn_blocking(move || source.updated(&paths))
         .await.map_err(|error| error.to_string())??;
     let stats = updated.stats();
-    let mut current = state.0.lock().map_err(|error| error.to_string())?;
+    let mut current = state.current.lock().map_err(|error| error.to_string())?;
     if !current.as_ref().is_some_and(|current| Arc::ptr_eq(current, &index)) {
         return Err("workspace index changed while updating".into());
     }
@@ -337,6 +374,7 @@ pub async fn apply_path_change(
     destination: String,
     expected_plan_id: String,
 ) -> Result<crate::workspace_index::IndexStats, String> {
+    let _writer = state.writer.lock().await;
     let index = current_workspace_index(&state, &root)?;
     let updated = tauri::async_runtime::spawn_blocking(move || {
         index.apply_path_change(
@@ -348,7 +386,7 @@ pub async fn apply_path_change(
     .await
     .map_err(|error| error.to_string())??;
     let stats = updated.stats();
-    *state.0.lock().map_err(|error| error.to_string())? = Some(Arc::new(updated));
+    *state.current.lock().map_err(|error| error.to_string())? = Some(Arc::new(updated));
     Ok(stats)
 }
 

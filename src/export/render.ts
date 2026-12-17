@@ -20,11 +20,13 @@ interface RuneRenderEnv {
   footnoteBackrefs?: Map<string, string[]>;
   idPrefix?: string;
   headingCounts?: Map<string, number>;
+  citationHtml?: ReadonlyMap<string, { html: string; source: string }>;
   rewriteHref?: (href: string, kind: "link" | "image") => string;
 }
 
 export interface RenderOptions {
   idPrefix?: string;
+  citationHtml?: ReadonlyMap<string, { html: string; source: string }>;
   rewriteHref?: (href: string, kind: "link" | "image") => string;
 }
 
@@ -158,6 +160,7 @@ function createRenderEnv(footnotes: FootnoteDefinition[], options: RenderOptions
     footnoteBackrefs: new Map(),
     idPrefix: options.idPrefix,
     headingCounts: new Map(),
+    citationHtml: options.citationHtml,
     rewriteHref: options.rewriteHref,
   };
 }
@@ -177,6 +180,7 @@ function appendFootnotes(html: string, env: RuneRenderEnv): string {
       if (!footnote) return "";
       const body = md.renderInline(footnote.content, createRenderEnv([], {
         idPrefix: env.idPrefix,
+        citationHtml: env.citationHtml,
         rewriteHref: env.rewriteHref,
       }));
       const backrefs = env.footnoteBackrefs?.get(label) ?? [`fnref-${scopedId(env, footnote.id)}`];
@@ -264,6 +268,19 @@ function footnoteRefPlugin(markdownIt: MarkdownIt): void {
 }
 
 function installProjectRenderRules(markdownIt: MarkdownIt): void {
+  markdownIt.inline.ruler.before("link", "rune_citation", (state, silent) => {
+    const citations = (state.env as RuneRenderEnv).citationHtml;
+    if (!citations || !state.src.startsWith("[!rune-cite-", state.pos)) return false;
+    const end = state.src.indexOf("]", state.pos);
+    if (end < 0) return false;
+    const citation = citations.get(state.src.slice(state.pos, end + 1));
+    if (!citation) return false;
+    if (!silent) state.push("rune_citation", "", 0).content = citation.html;
+    state.pos = end + 1;
+    return true;
+  });
+  markdownIt.renderer.rules.rune_citation = (tokens, idx) => tokens[idx].content;
+
   const defaultHeadingOpen = markdownIt.renderer.rules.heading_open
     ?? ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
   const defaultLinkOpen = markdownIt.renderer.rules.link_open
@@ -274,7 +291,9 @@ function installProjectRenderRules(markdownIt: MarkdownIt): void {
   markdownIt.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
     const renderEnv = env as RuneRenderEnv;
     if (renderEnv.idPrefix !== undefined) {
-      const base = markdownHeadingSlug(tokens[idx + 1]?.content ?? "") || "section";
+      const heading = (tokens[idx + 1]?.content ?? "").replace(/\[!rune-cite-\d+\]/g,
+        (match) => renderEnv.citationHtml?.get(match)?.source ?? match);
+      const base = markdownHeadingSlug(heading) || "section";
       const count = (renderEnv.headingCounts?.get(base) ?? 0) + 1;
       renderEnv.headingCounts?.set(base, count);
       const suffix = count === 1 ? "" : `-${count}`;

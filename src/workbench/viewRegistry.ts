@@ -30,6 +30,7 @@ export interface ViewRegistry {
   views(containerId: WorkbenchContainerId): ViewContribution[];
   view(id: WorkbenchViewId): ViewContribution;
   resolveView(id: WorkbenchViewId): WorkbenchView;
+  isVisible(id: WorkbenchViewId): boolean;
   relabel(): void;
   dispose(): void;
 }
@@ -77,6 +78,10 @@ export function createViewRegistry(): ViewRegistry {
         createdViews.set(id, instance);
       }
       return instance;
+    },
+    isVisible(id) {
+      const element = createdViews.get(id)?.element;
+      return !!element?.isConnected && !element.closest(".hidden");
     },
     relabel() {
       for (const view of createdViews.values()) view.relabel?.();

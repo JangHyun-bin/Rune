@@ -28,6 +28,13 @@ export interface PlannedDocumentEdit { path: string; resultingPath: string; repl
 export type PathChangeIssueKind = "destinationExists" | "staleIndex" | "unreadableDocument" | "unresolvedLink" | "unsupportedLink";
 export interface PathChangeIssue { kind: PathChangeIssueKind; path: string; href: string | null; blocking: boolean; }
 export interface PathChangePlan { planId: string; source: string; destination: string; canApply: boolean; pathChanges: PathChange[]; edits: PlannedDocumentEdit[]; issues: PathChangeIssue[]; }
+export interface StyledCitation { key: string; suppressAuthor: boolean; page?: string; }
+export interface CitationOutput {
+  citations: string[];
+  references: { key: string; html: string }[];
+  hangingIndent: boolean;
+  notes: boolean;
+}
 export interface PublishAsset { sourcePath: string; relativePath: string; }
 
 async function call<T>(cmd: string, args: Record<string, unknown>): Promise<Result<T>> {
@@ -45,6 +52,10 @@ export const commands = {
     call<null>("write_file", { path, contents }),
   writeFileIfUnchanged: (path: string, expectedContents: string | null, contents: string) =>
     call<boolean>("write_file_if_unchanged", { path, expectedContents, contents }),
+  formatProjectCitations: (styleXml: string | null, locale: string, bibliography: string[], groups: StyledCitation[][]) =>
+    call<CitationOutput>("format_project_citations", { styleXml, locale, bibliography, groups }),
+  publishDocumentHtml: (workspaceRoot: string | null, sourcePath: string | null, path: string, contents: string, assets: PublishAsset[]) =>
+    call<null>("publish_document_html", { workspaceRoot, sourcePath, path, contents, assets }),
   publishProjectHtml: (workspaceRoot: string, path: string, contents: string, assets: PublishAsset[], protectedPaths: string[]) =>
     call<null>("publish_project_html", { workspaceRoot, path, contents, assets, protectedPaths }),
   pandocAvailable: () => call<boolean>("pandoc_available", {}),

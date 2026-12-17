@@ -105,6 +105,7 @@ describe("Hot Exit store scheduler", () => {
     store.schedule();
     await vi.advanceTimersByTimeAsync(500);
     await store.flush();
+    await store.discard();
     store.enable(false);
 
     expect(save).not.toHaveBeenCalled();

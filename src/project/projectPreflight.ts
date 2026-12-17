@@ -1,10 +1,13 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 import { markdownFootnoteId } from "../export/render";
-import { commands, type LinkTarget } from "../ipc/bindings";
+import { commands, type LinkTarget, type CitationOutput, type StyledCitation } from "../ipc/bindings";
 import { markdownHeadingSlug, resolveMarkdownHref } from "../editor/markdownLinks";
 import { parseHeadings } from "../editor/outline";
 import { activePublishingProfile, validateProject, type RuneProject } from "./project";
-import { findCitationGroups, mergeCitationLibraries, parseBibTeX, projectResourceAbsolutePath } from "./citations";
+import { isWindowsPath, pathKey } from "../workspace/paths";
+import { absoluteSibling, isWithinRoot } from "../export/publicationAssets";
+import type { ProjectDocument } from "./projectExport";
+import { citationRequest, type CitationLibrary, findCitationGroups, mergeCitationLibraries, parseBibTeX, projectResourceAbsolutePath } from "./citations";
 
 export type ProjectDiagnosticSeverity = "error" | "warning";
 export type ProjectDiagnosticKind =
@@ -22,7 +25,9 @@ export type ProjectDiagnosticKind =
   | "missingCsl"
   | "unreadableCsl"
   | "duplicateCitationKey"
-  | "missingCitation";
+  | "missingCitation"
+  | "conflictingDraft"
+  | "citationFormatting";
 
 export interface ProjectDiagnostic {
   severity: ProjectDiagnosticSeverity;
@@ -42,7 +47,6 @@ interface ProjectSource {
   absolutePath: string;
   markdown: string;
   headings: LinkTarget["headings"];
-  targets: LinkTarget[] | null;
 }
 
 interface MarkdownNode {
@@ -76,6 +80,8 @@ const kindOrder: Record<ProjectDiagnosticKind, number> = {
   brokenLink: 12,
   duplicateFootnoteId: 13,
   missingCitation: 14,
+  conflictingDraft: 15,
+  citationFormatting: 16,
 };
 
 export function hasFatalProjectDiagnostics(diagnostics: ProjectDiagnostic[]): boolean {
@@ -148,7 +154,7 @@ function markdownDestinationHref(href: string): string | null {
   }
 }
 
-function localImagePath(sourcePath: string, href: string): string | null | false {
+function localResourcePath(sourcePath: string, href: string): string | null | false {
   const rawPath = href.split(/[?#]/, 1)[0];
   if (!rawPath) return null;
   const windowsAbsolute = /^[A-Za-z]:[\\/]/.test(rawPath);
@@ -160,33 +166,23 @@ function localImagePath(sourcePath: string, href: string): string | null | false
     return false;
   }
   if (windowsAbsolute || decoded.startsWith("/") || decoded.startsWith("\\")) return false;
-  const split = Math.max(sourcePath.lastIndexOf("/"), sourcePath.lastIndexOf("\\"));
-  if (split < 0) return false;
-  const directory = sourcePath.slice(0, split);
-  const separator = directory.includes("\\") ? "\\" : "/";
-  const combined = `${directory}${separator}${decoded.replace(/[\\/]/g, separator)}`;
-  const windows = /^[A-Za-z]:[\\/]/.test(combined);
-  const prefix = windows ? combined.slice(0, 3) : "/";
-  const segments: string[] = [];
-  for (const segment of combined.replace(/\\/g, "/").slice(prefix.length).split("/")) {
-    if (!segment || segment === ".") continue;
-    if (segment === "..") {
-      if (segments.length === 0) return false;
-      segments.pop();
-    } else {
-      segments.push(segment);
-    }
-  }
-  return windows ? `${prefix.replace("/", "\\")}${segments.join("\\")}` : `/${segments.join("/")}`;
+  return absoluteSibling(sourcePath, decoded) ?? false;
 }
 
-function isWithinRoot(path: string, root: string): boolean {
-  const normalizedRoot = root.replace(/\\/g, "/").replace(/\/$/, "");
-  const normalizedPath = path.replace(/\\/g, "/");
-  const windows = /^[A-Za-z]:\//.test(normalizedRoot);
-  const comparableRoot = windows ? normalizedRoot.toLocaleLowerCase() : normalizedRoot;
-  const comparablePath = windows ? normalizedPath.toLocaleLowerCase() : normalizedPath;
-  return comparablePath === comparableRoot || comparablePath.startsWith(`${comparableRoot}/`);
+function hasDocumentTarget(
+  href: string,
+  source: ProjectSource,
+  targets: ReadonlyMap<string, LinkTarget>,
+): boolean {
+  const hash = href.indexOf("#");
+  const fragment = hash < 0 ? "" : href.slice(hash);
+  const path = localResourcePath(source.absolutePath, href);
+  if (path === false) return false;
+  if (path === null) {
+    return resolveMarkdownHref(fragment, [], source.absolutePath, source.markdown).kind === "resolved";
+  }
+  const target = targets.get(pathKey(path));
+  return !!target && resolveMarkdownHref(fragment, [target], target.path).kind === "resolved";
 }
 
 function footnoteDefinitions(markdown: string): { id: string; line: number }[] {
@@ -227,9 +223,11 @@ function sortDiagnostics(project: RuneProject, diagnostics: ProjectDiagnostic[])
     || (left.value < right.value ? -1 : left.value > right.value ? 1 : 0));
 }
 
-function pathKey(path: string): string {
-  const normalized = path.replace(/\\/g, "/");
-  return /^[A-Za-z]:\//.test(normalized) ? normalized.toLowerCase() : normalized;
+export interface ProjectInspection {
+  diagnostics: ProjectDiagnostic[];
+  documents: ProjectDocument[];
+  library: CitationLibrary;
+  styledCitations?: CitationOutput;
 }
 
 export async function preflightProject(
@@ -237,6 +235,15 @@ export async function preflightProject(
   root: string,
   files: ProjectWorkspaceFile[],
 ): Promise<ProjectDiagnostic[]> {
+  return (await inspectProject(project, root, files)).diagnostics;
+}
+
+export async function inspectProject(
+  project: RuneProject,
+  root: string,
+  files: ProjectWorkspaceFile[],
+  drafts: ReadonlyMap<string, string | null> = new Map(),
+): Promise<ProjectInspection> {
   const diagnostics: ProjectDiagnostic[] = validateProject(project, files.map((file) => file.path)).map((issue) => ({
     severity: "error",
     kind: issue.kind === "missing" ? "missingFile" : "duplicateFile",
@@ -253,25 +260,26 @@ export async function preflightProject(
     seen.add(path);
     const absolutePath = byPath.get(path);
     if (!absolutePath) continue;
-    const contents = await commands.readFile(absolutePath);
+    const draft = drafts.get(pathKey(absolutePath));
+    if (draft === null) {
+      diagnostics.push({ severity: "error", kind: "conflictingDraft", path, line: null, value: path });
+      continue;
+    }
+    const contents = draft === undefined ? await commands.readFile(absolutePath) : { status: "ok" as const, data: draft };
     if (contents.status === "error") {
       diagnostics.push({ severity: "error", kind: "unreadableFile", path, line: null, value: path });
       continue;
-    }
-    const indexed = await commands.workspaceIndexLinkTargets(root, absolutePath);
-    if (indexed.status === "error") {
-      diagnostics.push({ severity: "error", kind: "indexUnavailable", path, line: null, value: path });
     }
     sources.push({
       path,
       absolutePath,
       markdown: contents.data,
       headings: parseHeadings(contents.data),
-      targets: indexed.status === "ok" ? indexed.data : null,
     });
   }
 
   const libraries = [];
+  const bibliography: string[] = [];
   for (const path of project.bibliography) {
     const absolutePath = projectResourceAbsolutePath(root, path);
     const exists = await commands.pathExists(absolutePath);
@@ -288,6 +296,7 @@ export async function preflightProject(
       diagnostics.push({ severity: "error", kind: "unreadableBibliography", path, line: null, value: path });
       continue;
     }
+    bibliography.push(contents.data);
     libraries.push(parseBibTeX(contents.data, path));
   }
   const library = mergeCitationLibraries(libraries);
@@ -298,22 +307,34 @@ export async function preflightProject(
     line: null,
     value: duplicate.key,
   })));
-  const csl = activePublishingProfile(project).csl;
+  const { csl, citationLocale } = activePublishingProfile(project);
+  let styleXml: string | null = null;
   if (csl) {
     const absolutePath = projectResourceAbsolutePath(root, csl);
     const exists = await commands.pathExists(absolutePath);
     if (exists.status === "error" || exists.data) {
       const contents = exists.status === "ok" && exists.data ? await commands.readFile(absolutePath) : null;
-      if (exists.status === "error" || contents?.status === "error") {
+      if (contents?.status === "ok") styleXml = contents.data;
+      else {
         diagnostics.push({ severity: "error", kind: "unreadableCsl", path: csl, line: null, value: csl });
       }
     } else {
       diagnostics.push({ severity: "error", kind: "missingCsl", path: csl, line: null, value: csl });
     }
   }
-  const citationKeys = new Set(library.entries.map((entry) => entry.key.toLocaleLowerCase()));
+  const citationKeys = new Map(library.entries.map((entry) => [entry.key.toLocaleLowerCase(), entry.key]));
+  const groups: StyledCitation[][] = [];
+  const styled = Boolean(csl || citationLocale);
   for (const source of sources) {
     for (const group of findCitationGroups(source.markdown)) {
+      if (styled) {
+        const items = citationRequest(source.markdown, group, citationKeys);
+        if (items) groups.push(items);
+        else diagnostics.push({
+          severity: "error", kind: "citationFormatting", path: source.path,
+          line: group.line, value: source.markdown.slice(group.from, group.to),
+        });
+      }
       for (const item of group.items) {
         if (!citationKeys.has(item.key.toLocaleLowerCase())) {
           diagnostics.push({ severity: "warning", kind: "missingCitation", path: source.path, line: item.line, value: item.key });
@@ -322,13 +343,20 @@ export async function preflightProject(
     }
   }
 
-  const selectedHeadings = new Map(sources.map((source) => [pathKey(source.absolutePath), source.headings]));
-  const selectedPaths = new Set(selectedHeadings.keys());
-  for (const source of sources) {
-    source.targets = source.targets?.map((target) => {
-      const headings = selectedHeadings.get(pathKey(target.path));
-      return headings ? { ...target, headings } : target;
-    }) ?? null;
+  // 모든 원고의 link를 한 시점의 index와 대조. 제목은 검사한 본문에서 가져옴.
+  const indexed = sources.length ? await commands.workspaceIndexLinkTargets(root, null) : null;
+  const targets = new Map<string, LinkTarget>();
+  if (indexed?.status === "error") {
+    for (const { path } of sources) {
+      diagnostics.push({ severity: "error", kind: "indexUnavailable", path, line: null, value: path });
+    }
+  } else if (indexed) {
+    const selected = new Map(sources.map((source) => [pathKey(source.absolutePath), source.headings]));
+    for (const target of indexed.data) {
+      const key = pathKey(target.path);
+      const headings = selected.get(key);
+      if (headings) targets.set(key, { ...target, headings });
+    }
   }
 
   diagnostics.push(...duplicateIdDiagnostics(sources, "duplicateHeadingId", (source) => source.headings
@@ -343,18 +371,14 @@ export async function preflightProject(
       }
       const documentHref = destination.kind === "link" ? markdownDestinationHref(destination.href) : null;
       if (documentHref !== null) {
-        if (source.targets === null) continue;
-        const resolved = resolveMarkdownHref(documentHref, source.targets, source.absolutePath, source.markdown);
-        if (resolved.kind === "missing" || resolved.kind === "ambiguous" || resolved.kind === "invalid") {
-          diagnostics.push({ severity: "warning", kind: "brokenLink", path: source.path, line: destination.line, value: destination.href });
-        } else if (resolved.kind === "resolved" && !selectedPaths.has(pathKey(resolved.path))) {
+        if (indexed?.status === "ok" && !hasDocumentTarget(documentHref, source, targets)) {
           diagnostics.push({ severity: "warning", kind: "brokenLink", path: source.path, line: destination.line, value: destination.href });
         }
         continue;
       }
-      const imagePath = localImagePath(source.absolutePath, destination.href);
+      const imagePath = localResourcePath(source.absolutePath, destination.href);
       if (imagePath === null) continue;
-      const exists = imagePath === false || !isWithinRoot(imagePath, root) ? null : await commands.pathExists(imagePath);
+      const exists = imagePath === false || !isWithinRoot(imagePath, root, isWindowsPath(root)) ? null : await commands.pathExists(imagePath);
       if (!exists || exists.status === "error" || !exists.data) {
         diagnostics.push({
           severity: "warning",
@@ -367,7 +391,21 @@ export async function preflightProject(
     }
   }
 
+  let styledCitations: CitationOutput | undefined;
+  if (styled && !hasFatalProjectDiagnostics(diagnostics)) {
+    const formatted = await commands.formatProjectCitations(styleXml, citationLocale, bibliography, groups);
+    if (formatted.status === "ok") styledCitations = formatted.data;
+    else diagnostics.push({
+      severity: "error", kind: "citationFormatting", path: csl || project.bibliography[0] || project.files[0],
+      line: null, value: formatted.error,
+    });
+  }
   const unique = new Map<string, ProjectDiagnostic>();
   for (const diagnostic of diagnostics) unique.set(`${diagnostic.kind}\0${diagnostic.path}\0${diagnostic.line}\0${diagnostic.value}`, diagnostic);
-  return sortDiagnostics(project, [...unique.values()]);
+  return {
+    diagnostics: sortDiagnostics(project, [...unique.values()]),
+    documents: sources.map(({ path, absolutePath, markdown }) => ({ path, absolutePath, markdown })),
+    library,
+    styledCitations,
+  };
 }

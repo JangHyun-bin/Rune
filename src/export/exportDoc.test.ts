@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildHtmlDocument, printHtmlDocument, showHtmlPreview } from "./exportDoc";
+import { getLocale } from "../i18n/i18n";
+import { materializeProjectHtml, materializeProjectHtmlForOutput } from "./publicationAssets";
+import { buildDocumentPublication, buildHtmlDocument, printHtmlDocument, showHtmlPreview } from "./exportDoc";
 
 type Listener = () => void;
 
@@ -58,6 +60,38 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("single-document publication", () => {
+  it("resolves local images once, preserves suffixes and rebases ordinary links", async () => {
+    const publication = await buildDocumentPublication([
+      "---", 'lang: "fr-ca"', "---", "# Intro",
+      "![cover](../images/My%20Cover.png?size=2#part) ![again](../images/My%20Cover.png)",
+      "[guide](Guide%20A.md#start) [top](#intro) ![online](https://example.com/a.png)",
+    ].join("\n"), "Title", "/book/chapter/intro.md", "/export/My Book.html");
+    expect(publication.assets).toMatchObject([{ sourcePath: "/book/images/My Cover.png" }]);
+    const html = materializeProjectHtmlForOutput(publication, "/export/My Book.html");
+    expect(html).toContain('<html lang="fr-CA">');
+    expect(html).toContain('src="My%20Book.assets/doc-1/asset-1-My%20Cover.png?size=2#part"');
+    expect(html).toContain('href="../book/chapter/Guide%20A.md#start"');
+    expect(html).toContain('href="#intro"');
+    expect(html).toContain('<h1 id="intro">Intro</h1>');
+    expect(html).toContain('src="https://example.com/a.png"');
+    expect(html).not.toContain("__RUNE_PROJECT_ASSET");
+    const print = materializeProjectHtml(publication, (asset) => "asset://localhost" + encodeURI(asset.sourcePath));
+    expect(print).toContain('src="asset://localhost/book/images/My%20Cover.png?size=2#part"');
+  });
+
+  it("handles a different Windows output drive, invalid language and an untitled source", async () => {
+    const publication = await buildDocumentPublication(
+      '---\nlang: en"bad\n---\n[other](../A%20B.md) ![alt](image.png)', "Win", "C:\\book\\a.md", "D:\\out\\a.html",
+    );
+    expect(publication.html).toContain(`<html lang="${getLocale()}">`);
+    expect(publication.html).toContain('href="file:///C:/A%20B.md"');
+    expect(publication.assets[0].sourcePath).toBe("C:\\book\\image.png");
+    await expect(buildDocumentPublication("![relative](img.png)", "untitled", null)).rejects.toThrow("Save");
+    expect((await buildDocumentPublication("# untitled", "untitled", null)).assets).toEqual([]);
+  });
+});
 
 describe("HTML preview", () => {
   it("shows the generated document in a closable iframe", () => {

@@ -1,3 +1,6 @@
+mod project_paths;
+
+use crate::fs_ops::{is_markdown_path, visible_component, workspace_entries};
 use crate::search::{SearchHit, SearchResults};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -82,6 +85,8 @@ pub struct PlannedDocumentEdit {
     pub path: String,
     pub resulting_path: String,
     pub replacements: Vec<LinkReplacement>,
+    #[serde(skip)]
+    original: String,
 }
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,6 +330,9 @@ impl WorkspaceIndex {
             .collect();
         let mut edits = Vec::new();
         let mut link_issues = Vec::new();
+        let targets: BTreeMap<_, _> = self.documents.iter()
+            .map(|doc| (doc.canonical_path.as_path(), &doc.path))
+            .collect();
         for document in &self.documents {
             let resulting_path =
                 remap_moved_path(&document.canonical_path, &source_identity, destination)
@@ -345,11 +353,18 @@ impl WorkspaceIndex {
                         }
                         return None;
                     };
-                    let Some(target) = self
-                        .documents
-                        .iter()
-                        .find(|candidate| candidate.canonical_path == resolved)
-                    else {
+                    if link.href.starts_with(['#', '?']) { return None; }
+                    let target = if let Some(target) = targets.get(resolved.as_path()) {
+                        (*target).clone()
+                    } else if !is_markdown_path(&resolved) && resolved.is_file()
+                        && resolved.starts_with(&root_identity)
+                    {
+                        // index는 Markdown만 포함. 같은 workspace의 일반 asset도 상대 위치를 갱신.
+                        let raw = link.href.split(['?', '#']).next()?;
+                        let original = document.path.parent()?.join(percent_decode(raw)?);
+                        if path_contains_symlink(&self.root, &original) { return None; }
+                        self.root.join(resolved.strip_prefix(&root_identity).ok()?)
+                    } else {
                         if unresolved_link_issue(&link.href).is_some() {
                             link_issues.push(PathChangeIssue {
                                 kind: PathChangeIssueKind::UnsupportedLink,
@@ -360,15 +375,15 @@ impl WorkspaceIndex {
                         }
                         return None;
                     };
-                    let moved_target =
-                        remap_moved_path(&target.canonical_path, &source_identity, destination);
-                    let resulting_target =
-                        moved_target.clone().unwrap_or_else(|| target.path.clone());
-                    let new_href = if source_moved && moved_target.is_some() {
-                        link.href.clone()
-                    } else {
-                        moved_link_href(&resulting_path, &resulting_target, &link.href)
-                    };
+                    let moved_target = remap_moved_path(&resolved, &source_identity, destination);
+                    if !source_moved && moved_target.is_none() { return None; }
+                    let resulting_target = moved_target.as_ref().unwrap_or(&target);
+                    if source_moved && relative_href(Some(&document.path), &target, &self.root)
+                        == relative_href(Some(&resulting_path), resulting_target, &self.root)
+                    {
+                        return None;
+                    }
+                    let new_href = moved_link_href(&resulting_path, resulting_target, &link.href);
                     (new_href != link.href).then(|| LinkReplacement {
                         line: link.line,
                         old_href: link.href.clone(),
@@ -383,8 +398,12 @@ impl WorkspaceIndex {
                     path: document.path.to_string_lossy().into_owned(),
                     resulting_path: resulting_path.to_string_lossy().into_owned(),
                     replacements,
+                    original: document.body.clone(),
                 });
             }
+        }
+        if let Some(edit) = project_paths::plan(&self.root, source, destination)? {
+            edits.push(edit);
         }
         let mut issues = link_issues;
         for document in &self.documents {
@@ -422,7 +441,7 @@ impl WorkspaceIndex {
                     blocking: true,
                 }),
         );
-        if destination.exists() {
+        if destination.symlink_metadata().is_ok() {
             issues.push(PathChangeIssue {
                 kind: PathChangeIssueKind::DestinationExists,
                 path: destination.to_string_lossy().into_owned(),
@@ -455,9 +474,7 @@ impl WorkspaceIndex {
         destination: &Path,
         expected_plan_id: &str,
     ) -> Result<Self, String> {
-        self.apply_path_change_with(source, destination, expected_plan_id, |path, contents| {
-            crate::fs_ops::write_text_file_atomic(path, contents)
-        })
+        self.apply_path_change_with(source, destination, expected_plan_id, write_revision)
     }
 
     fn apply_path_change_with<F>(
@@ -468,7 +485,7 @@ impl WorkspaceIndex {
         mut write: F,
     ) -> Result<Self, String>
     where
-        F: FnMut(&Path, &str) -> Result<(), String>,
+        F: FnMut(&Path, &str, &str) -> Result<(), String>,
     {
         let plan = self.plan_path_change(source, destination)?;
         if plan.plan_id != expected_plan_id {
@@ -479,12 +496,10 @@ impl WorkspaceIndex {
         }
         let writes: Vec<_> = plan
             .edits
-            .iter()
+            .into_iter()
             .map(|edit| {
-                let body = std::fs::read_to_string(&edit.path)
-                    .map_err(|error| format!("read failed '{}': {error}", edit.path))?;
-                let rewritten = rewrite_document(&body, &edit.replacements)?;
-                Ok((PathBuf::from(&edit.resulting_path), body, rewritten))
+                let rewritten = rewrite_document(&edit.original, &edit.replacements)?;
+                Ok((PathBuf::from(edit.resulting_path), edit.original, rewritten))
             })
             .collect::<Result<_, String>>()?;
 
@@ -495,17 +510,19 @@ impl WorkspaceIndex {
                 destination.display()
             )
         })?;
-        for (written, (path, _, rewritten)) in writes.iter().enumerate() {
-            if let Err(error) = write(path, rewritten) {
+        for (written, (path, original, rewritten)) in writes.iter().enumerate() {
+            if let Err(error) = write(path, original, rewritten) {
                 let mut rollback_errors = Vec::new();
-                for (written_path, original, _) in writes[..written].iter().rev() {
+                for (written_path, original, applied) in writes[..written].iter().rev() {
                     if let Err(rollback_error) =
-                        crate::fs_ops::write_text_file_atomic(written_path, original)
+                        write_revision(written_path, applied, original)
                     {
                         rollback_errors.push(rollback_error);
                     }
                 }
-                if let Err(rollback_error) = std::fs::rename(destination, source) {
+                if source.symlink_metadata().is_ok() {
+                    rollback_errors.push(format!("rollback destination exists: {}", source.display()));
+                } else if let Err(rollback_error) = std::fs::rename(destination, source) {
                     rollback_errors.push(format!("rename rollback failed: {rollback_error}"));
                 }
                 return Err(if rollback_errors.is_empty() {
@@ -528,19 +545,20 @@ impl WorkspaceIndex {
     pub fn updated(&self, changed_paths: &[PathBuf]) -> Result<Self, String> {
         let mut updated = self.clone();
         for path in changed_paths {
-            if !path.starts_with(&self.root) {
+            let Ok(relative) = path.strip_prefix(&self.root) else { continue; };
+            if !relative.components().all(|part| matches!(part, std::path::Component::Normal(name) if visible_component(name))) {
                 continue;
             }
-            if path.is_dir() {
-                return Self::build(&self.root);
-            }
-            if !path.exists() && !is_markdown_path(path) {
+            if !path.exists() || path_contains_symlink(&self.root, path) {
                 updated
                     .documents
                     .retain(|document| !document.path.starts_with(path));
                 continue;
             }
-            if !is_markdown_path(path) {
+            if path.is_dir() {
+                return Self::build(&self.root);
+            }
+            if !path.is_file() || !is_markdown_path(path) {
                 continue;
             }
             updated.documents.retain(|document| document.path != *path);
@@ -656,6 +674,14 @@ struct OutboundLink {
     byte_end: usize,
 }
 
+fn write_revision(path: &Path, original: &str, contents: &str) -> Result<(), String> {
+    if crate::fs_ops::write_text_file_if_unchanged(path, Some(original), contents)? {
+        Ok(())
+    } else {
+        Err(format!("file changed during rename: {}", path.display()))
+    }
+}
+
 fn rewrite_document(body: &str, replacements: &[LinkReplacement]) -> Result<String, String> {
     let mut ordered: Vec<_> = replacements.iter().collect();
     ordered.sort_by_key(|replacement| replacement.byte_start);
@@ -699,6 +725,10 @@ fn path_change_plan_id(
         hash.update(document.body.as_bytes());
         hash.update([0]);
     }
+    for edit in edits {
+        hash.update(edit.original.as_bytes());
+        hash.update([0]);
+    }
     hash.update(
         serde_json::to_vec(&(path_changes, edits, issues)).map_err(|error| error.to_string())?,
     );
@@ -730,7 +760,7 @@ fn relative_href(source_path: Option<&Path>, target: &Path, root: &Path) -> Stri
 fn moved_link_href(source_path: &Path, target: &Path, old_href: &str) -> String {
     let relative = relative_href(Some(source_path), target, Path::new(""));
     let fragment = old_href
-        .find('#')
+        .find(['?', '#'])
         .map(|index| &old_href[index..])
         .unwrap_or_default();
     format!("{}{}", percent_encode_path(&relative), fragment)
@@ -775,14 +805,6 @@ fn percent_encode_path(value: &str) -> String {
         }
     }
     encoded
-}
-
-fn is_markdown_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
-        })
 }
 
 fn read_document(root: &Path, path: &Path) -> Option<IndexedDocument> {
@@ -839,28 +861,9 @@ fn markdown_paths(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.')
-                || matches!(name.to_str(), Some("node_modules" | "target"))
-            {
-                continue;
-            }
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-            if file_type.is_dir() {
-                stack.push(path);
-            } else if is_markdown_path(&path) {
-                paths.push(path);
-            }
+        for (path, is_dir) in workspace_entries(&dir) {
+            if is_dir { stack.push(path); }
+            else { paths.push(path); }
         }
     }
     paths
@@ -995,56 +998,44 @@ fn split_metadata_values(value: &str) -> Vec<String> {
     values
 }
 
+// 원문에서 그대로 빌린 범위만 교체. escape나 entity를 해석한 문자열로 원문의 위치를 추측하지 않음.
+fn source_offset(source: &str, slice: &str) -> Option<usize> {
+    let start = (slice.as_ptr() as usize).checked_sub(source.as_ptr() as usize)?;
+    (source.get(start..start.checked_add(slice.len())?) == Some(slice)).then_some(start)
+}
+
 fn parse_outbound_links(markdown: &str) -> Vec<OutboundLink> {
+    use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+    let parser = Parser::new_ext(markdown, Options::ENABLE_TABLES | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+        | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH);
     let mut links = Vec::new();
-    let mut in_fence = false;
-    let mut line_start = 0;
-    for (line_index, line_with_ending) in markdown.split_inclusive('\n').enumerate() {
-        let line = line_with_ending.trim_end_matches(['\r', '\n']);
-        let start = line.trim_start();
-        if start.starts_with("```") || start.starts_with("~~~") {
-            in_fence = !in_fence;
-            line_start += line_with_ending.len();
-            continue;
+    let mut add = |href: &str| {
+        if href.is_empty() { return; }
+        let Some(byte_start) = source_offset(markdown, href) else { return; };
+        links.push(OutboundLink {
+            href: href.to_string(),
+            line: 0,
+            byte_start,
+            byte_end: byte_start + href.len(),
+        });
+    };
+    for (_, definition) in parser.reference_definitions().iter() {
+        add(&definition.dest);
+    }
+    for event in parser {
+        if let Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }
+            | Tag::Image { link_type: LinkType::Inline, dest_url, .. }) = event
+        {
+            add(&dest_url);
         }
-        if in_fence {
-            line_start += line_with_ending.len();
-            continue;
-        }
-        let mut rest_start = 0;
-        let mut rest = &line[rest_start..];
-        while let Some(open) = rest.find("](") {
-            let target_region_start = rest_start + open + 2;
-            let after_open = &line[target_region_start..];
-            let Some(close) = after_open.find(')') else {
-                break;
-            };
-            let raw_target = &after_open[..close];
-            let trimmed = raw_target.trim();
-            let leading = raw_target.len() - raw_target.trim_start().len();
-            let (target, target_offset) = if let Some(close_angle) =
-                trimmed.strip_prefix('<').and_then(|value| value.find('>'))
-            {
-                (&trimmed[1..close_angle + 1], leading + 1)
-            } else {
-                (
-                    trimmed.split_whitespace().next().unwrap_or_default(),
-                    leading,
-                )
-            };
-            if !target.is_empty() {
-                let byte_start = line_start + target_region_start + target_offset;
-                links.push(OutboundLink {
-                    href: target.to_string(),
-                    line: line_index + 1,
-                    byte_start,
-                    byte_end: byte_start + target.len(),
-                });
-            }
-            rest_start = target_region_start + close + 1;
-            rest = &line[rest_start..];
-        }
-        line_start += line_with_ending.len();
+    }
+    links.sort_unstable_by_key(|link| link.byte_start);
+    let mut line = 1;
+    let mut previous = 0;
+    for link in &mut links {
+        line += markdown[previous..link.byte_start].bytes().filter(|b| *b == b'\n').count();
+        link.line = line;
+        previous = link.byte_start;
     }
     links
 }
@@ -1053,7 +1044,7 @@ fn resolve_link_path(source_path: &Path, href: &str) -> Option<PathBuf> {
     if href.starts_with("//") || has_uri_scheme(href) {
         return None;
     }
-    let raw_path = href.split('#').next().unwrap_or_default();
+    let raw_path = href.split(['?', '#']).next().unwrap_or_default();
     if raw_path.is_empty() {
         return source_path.canonicalize().ok();
     }
@@ -1081,7 +1072,7 @@ fn unresolved_link_issue(href: &str) -> Option<PathChangeIssueKind> {
     if href.starts_with("//") {
         return None;
     }
-    let raw_path = href.split('#').next().unwrap_or_default();
+    let raw_path = href.split(['?', '#']).next().unwrap_or_default();
     if raw_path.is_empty() {
         return None;
     }
@@ -1137,6 +1128,124 @@ fn hex_value(byte: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_index_and_fallback_search_share_document_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let deep = (0..14).fold(root.to_path_buf(), |path, i| path.join(i.to_string()));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("deep.md"), "needle").unwrap();
+        std::fs::write(root.join("upper.MARKDOWN"), "needle").unwrap();
+        std::fs::write(root.join("note.MD"), "needle").unwrap();
+        for name in [".hidden", "node_modules", "target"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join("ignore.md"), "needle").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&deep, root.join("alias")).unwrap();
+        let index = WorkspaceIndex::build(root).unwrap();
+        let updated = index.updated(&[
+            root.join(".hidden/ignore.md"), root.join("node_modules/ignore.md"),
+            root.join("target/ignore.md"), root.join("alias/deep.md"),
+        ]).unwrap();
+        let mut tree = crate::fs_ops::scan_dir(root);
+        let mut files = Vec::new();
+        while let Some(node) = tree.pop() {
+            if node.is_dir { tree.extend(node.children); }
+            else { files.push(node.path); }
+        }
+        files.sort();
+        let expected: Vec<_> = index.link_targets(None).into_iter().map(|item| item.path).collect();
+        assert_eq!(expected.len(), 3);
+        assert_eq!(files, expected);
+        assert_eq!(updated.link_targets(None), index.link_targets(None));
+        let mut hits: Vec<_> = crate::search::search_files(root, "needle").hits.into_iter().map(|hit| hit.path).collect();
+        hits.sort();
+        assert_eq!(hits, expected);
+    }
+
+    #[test]
+    fn rewrites_real_links_and_reference_definitions_without_touching_code_or_examples() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.md");
+        let renamed = dir.path().join("renamed.md");
+        let source = dir.path().join("source.md");
+        let body = concat!(
+            "실제 [A](a.md) and [A](a.md?x=1#frag)\r\n",
+            "예시 `[A](a.md)` and `` [A](a.md) ` ``\r\n",
+            "````md\n```\n[A](a.md)\n````\n\n    [A](a.md)\n",
+            "<!-- [A](a.md) -->\n",
+            "[문헌][ref] and [문헌][ref]\n\n[ref]: <a.md> \"title\"\n",
+        );
+        std::fs::write(&target, "# Target").unwrap();
+        std::fs::write(&source, body).unwrap();
+        let index = WorkspaceIndex::build(dir.path()).unwrap();
+        let plan = index.plan_path_change(&target, &renamed).unwrap();
+        assert_eq!(plan.edits[0].replacements.iter().map(|item| item.line).collect::<Vec<_>>(), [1, 1, 12]);
+        let updated = index.apply_path_change(&target, &renamed, &plan.plan_id).unwrap();
+        let expected = body.replacen("(a.md)", "(renamed.md)", 1)
+            .replace("a.md?x", "renamed.md?x").replace("<a.md>", "<renamed.md>");
+        assert_eq!(std::fs::read_to_string(source).unwrap(), expected);
+        assert_eq!(updated.backlinks(&renamed).len(), 3);
+    }
+
+    #[test]
+    fn moves_manifest_paths_with_the_folder_but_preserves_unknown_fields_and_formatting() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let from = root.join("notes");
+        let to = root.join("guide");
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("one.md"), "# One").unwrap();
+        let manifest = root.join(".rune-project.json");
+        let original = r#"{
+ "version":2, "files":["notes/one.md","notes2/one.md"], "title":"notes/one.md",
+ "bibliography":["notes/data.bib"], "extras": { "files": ["notes/one.md"] },
+ "publishing":{"profiles":[{"csl":"notes/style.csl","outputDirectory":"notes/out"}]}
+}"#;
+        std::fs::write(&manifest, original).unwrap();
+        let index = WorkspaceIndex::build(root).unwrap();
+        let plan = index.plan_path_change(&from, &to).unwrap();
+        assert_eq!(plan.edits.len(), 1);
+        assert_eq!(plan.edits[0].replacements.len(), 4);
+        assert!(!serde_json::to_string(&plan).unwrap().contains("extras"));
+        let expected = original.replacen("notes/one.md", "guide/one.md", 1)
+            .replace("notes/data.bib", "guide/data.bib")
+            .replace("notes/style.csl", "guide/style.csl")
+            .replace("notes/out", "guide/out");
+        index.apply_path_change(&from, &to, &plan.plan_id).unwrap();
+        assert_eq!(std::fs::read_to_string(manifest).unwrap(), expected);
+    }
+
+    #[test]
+    fn rejects_stale_project_edits_and_rolls_back_when_the_manifest_changes_during_apply() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let from = root.join("a.md");
+        let to = root.join("b.md");
+        let links = root.join("links.md");
+        let manifest = root.join(".rune-project.json");
+        let original = r#"{"version":1,"files":["a.md"],"title":"Book"}"#;
+        let external = original.replace("Book", "New title");
+        std::fs::write(&from, "# A").unwrap();
+        std::fs::write(&links, "[A](a.md)").unwrap();
+        std::fs::write(&manifest, original).unwrap();
+        let index = WorkspaceIndex::build(root).unwrap();
+        let plan = index.plan_path_change(&from, &to).unwrap();
+        std::fs::write(&manifest, &external).unwrap();
+        assert!(index.apply_path_change(&from, &to, &plan.plan_id).unwrap_err().contains("stale"));
+        std::fs::write(&manifest, original).unwrap();
+        let error = index.apply_path_change_with(&from, &to, &plan.plan_id, |path, old, new| {
+            if path == manifest { std::fs::write(&manifest, &external).unwrap(); }
+            write_revision(path, old, new)
+        }).unwrap_err();
+        assert!(error.contains("rolled back"));
+        assert!(from.exists());
+        assert!(!to.exists());
+        assert_eq!(std::fs::read_to_string(&links).unwrap(), "[A](a.md)");
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), external);
+    }
 
     #[test]
     fn builds_markdown_documents_and_headings() {
@@ -1349,6 +1458,49 @@ mod tests {
                 byte_end: 27,
             }]
         );
+    }
+
+    #[test]
+    fn renaming_a_document_keeps_self_links_and_assets_resolvable() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest_dir = dir.path().join("notes");
+        std::fs::create_dir(&dest_dir).unwrap();
+        let source = dir.path().join("old.md");
+        let destination = dest_dir.join("new.md");
+        std::fs::write(dir.path().join("figure one.png"), "png").unwrap();
+        std::fs::write(dir.path().join("guide.pdf"), "guide").unwrap();
+        std::fs::write(&source, concat!(
+            "[here](old.md#text) [local](#text)\n",
+            "![fig](figure%20one.png?large=1#top) [guide][doc]\n",
+            "[remote](https://example.org/page) `[code](old.md)`\n\n",
+            "[doc]: guide.pdf#page=1\n"
+        )).unwrap();
+        let index = WorkspaceIndex::build(dir.path()).unwrap();
+        let plan = index.plan_path_change(&source, &destination).unwrap();
+        let _updated = index.apply_path_change(&source, &destination, &plan.plan_id).unwrap();
+        assert_eq!(std::fs::read_to_string(destination).unwrap(), concat!(
+            "[here](new.md#text) [local](#text)\n",
+            "![fig](../figure%20one.png?large=1#top) [guide][doc]\n",
+            "[remote](https://example.org/page) `[code](old.md)`\n\n",
+            "[doc]: ../guide.pdf#page=1\n"
+        ));
+    }
+
+    #[test]
+    fn moving_an_asset_folder_rewrites_inbound_images_without_touching_jointly_moved_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("img");
+        let destination = dir.path().join("figures");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("one.png"), "png").unwrap();
+        std::fs::write(source.join("notes.md"), "![stay](./one.png)").unwrap();
+        let doc = dir.path().join("book.md");
+        std::fs::write(&doc, "![move](img/one.png)").unwrap();
+        let index = WorkspaceIndex::build(dir.path()).unwrap();
+        let plan = index.plan_path_change(&source, &destination).unwrap();
+        index.apply_path_change(&source, &destination, &plan.plan_id).unwrap();
+        assert_eq!(std::fs::read_to_string(doc).unwrap(), "![move](figures/one.png)");
+        assert_eq!(std::fs::read_to_string(destination.join("notes.md")).unwrap(), "![stay](./one.png)");
     }
 
     #[test]
@@ -1666,12 +1818,12 @@ mod tests {
         let mut writes = 0;
 
         let error = index
-            .apply_path_change_with(&target, &renamed, &plan.plan_id, |path, contents| {
+            .apply_path_change_with(&target, &renamed, &plan.plan_id, |path, original, contents| {
                 writes += 1;
                 if writes == 2 {
                     return Err("injected write failure".into());
                 }
-                crate::fs_ops::write_text_file_atomic(path, contents)
+                write_revision(path, original, contents)
             })
             .unwrap_err();
 

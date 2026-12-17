@@ -22,7 +22,7 @@ import { EditorView, keymap } from "@codemirror/view";
 import { Prec } from "@codemirror/state";
 import { mountChrome } from "./chrome/chrome";
 import { mountFileTree, type FileTree } from "./workspace/fileTree";
-import { parentDir } from "./workspace/paths";
+import { parentDir, pathKey, samePath } from "./workspace/paths";
 import { listen, type Event } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -61,8 +61,7 @@ import { normalizePaneWorkspaceSnapshot } from "./workspace/panePersistence";
 import { parseHotExitSnapshot } from "./workspace/hotExit";
 import { createHotExitStore } from "./workspace/hotExitStore";
 import { dropZoneRect, firstMarkdownPath, hitPaneDropZone, physicalToCssPoint } from "./workspace/dropTargets";
-import { createNativeFileOpenQueue, handleInternalTabDrop, handleNativeFileDrop, type ResolvedDropTarget } from "./workspace/fileDrop";
-import type { TabDragPayload } from "./workspace/tabBar";
+import { createNativeFileOpenQueue, createTabDrag, handleNativeFileDrop, type ResolvedDropTarget } from "./workspace/fileDrop";
 import { createViewRegistry } from "./workbench/viewRegistry";
 import { createCommandRegistry } from "./workbench/commandRegistry";
 import { mountWorkbench } from "./workbench/workbench";
@@ -94,7 +93,7 @@ import { citationCompletionSource, citationLintExtension } from "./editor/citati
 import { mountBacklinksPanel, type BacklinksPanel, type BacklinksPanelState } from "./workspace/backlinksPanel";
 import { mountPropertiesPanel, type PropertiesPanel } from "./workspace/propertiesPanel";
 import { mountTagsPanel, type TagsPanel } from "./workspace/tagsPanel";
-import { mountProjectPanel, projectManifestPath, projectRelativePath, type ProjectPanel } from "./workspace/projectPanel";
+import { mountProjectPanel, projectManifestPath, projectRelativePath, type ProjectMove, type ProjectPanel } from "./workspace/projectPanel";
 import {
   buildReferenceItems,
   mountReferencesPanel,
@@ -109,8 +108,9 @@ import {
   type ProjectDocument,
   type ProjectPublication,
 } from "./project/projectExport";
-import { parseProject, type PublishingProfile, type RuneProject } from "./project/project";
-import { preflightProject, type ProjectDiagnostic } from "./project/projectPreflight";
+import { activePublishingProfile, parseProject, serializeProject, type PublishingProfile, type RuneProject } from "./project/project";
+import { hasFatalProjectDiagnostics, inspectProject, type ProjectDiagnostic, type ProjectInspection } from "./project/projectPreflight";
+import { createReferenceIndex } from "./project/referenceIndex";
 import { loadProjectManifest } from "./project/projectManifest";
 import {
   mergeCitationLibraries,
@@ -139,21 +139,12 @@ const dropOverlay = document.createElement("div");
 dropOverlay.className = "drop-overlay hidden";
 document.body.appendChild(dropOverlay);
 
-// TEMPORARY diagnostic HUD for the macOS internal-tab-drag drop failure
-// (works even in a release build with no devtools access) — remove once
-// that's root-caused and fixed.
-const dragDebug = document.createElement("div");
-dragDebug.style.cssText =
-  "position:fixed;bottom:8px;right:8px;z-index:99999;max-width:70vw;background:#000;color:#0f0;" +
-  "font:11px/1.4 monospace;padding:6px 10px;border-radius:4px;white-space:pre-wrap;pointer-events:none;";
-document.body.appendChild(dragDebug);
-function setDragDebug(msg: string): void {
-  dragDebug.textContent = `[drag-debug] ${msg}`;
-}
-
 let paneWorkspace: PaneWorkspace;
 let currentFolder: string | null = null;
 let workspaceTree: FileNode[] = [];
+let projectMove: ProjectMove | undefined;
+let folderLoad = 0;
+let treeLoad = 0;
 let workspaceFiles: { name: string; path: string }[] = [];
 let workspaceHeadings: WorkspaceHeading[] = [];
 let workspaceHeadingLoad = 0;
@@ -179,7 +170,11 @@ let projectPanel: ProjectPanel | null = null;
 let referencesPanel: ReferencesPanel | null = null;
 let referencesState: ReferencesPanelState = "noProject";
 let referencesLoad = 0;
-let referencesTimer: number | undefined;
+const referenceIndex = createReferenceIndex(commands.readFile);
+let editorRefreshTimer: number | undefined;
+let referencesVisible = false;
+let backlinksVisible = false;
+let propertiesVisible = false;
 let citationProject: RuneProject | null = null;
 let citationLibrary: CitationLibrary = { entries: [], duplicates: [] };
 let citationLoad = 0;
@@ -251,7 +246,7 @@ viewRegistry.registerView({
   create() {
     const element = document.createElement("div");
     projectPanel = mountProjectPanel(element, preflightCurrentProject, previewProject, publishProject);
-    void projectPanel.refresh(currentFolder, workspaceFiles);
+    void projectPanel.refresh(currentFolder, workspaceFiles, projectMove);
     return {
       element,
       focus: () => projectPanel?.focus(),
@@ -296,7 +291,7 @@ viewRegistry.registerView({
     backlinksPanel = mountBacklinksPanel(element, (path, line) => {
       void (async () => { if (await openPath(path)) jumpToLine(line); })();
     });
-    void refreshBacklinks();
+    queueMicrotask(syncPanelVisibility);
     return {
       element,
       focus: () => backlinksPanel?.focus(),
@@ -319,7 +314,7 @@ viewRegistry.registerView({
       const view = activeView();
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: markdown } });
     });
-    refreshProperties();
+    queueMicrotask(syncPanelVisibility);
     return {
       element,
       focus: () => propertiesPanel?.focus(),
@@ -342,7 +337,7 @@ viewRegistry.registerView({
       const root = currentFolder;
       if (root) void (async () => { if (await openPath(projectResourceAbsolutePath(root, path))) jumpToLine(line); })();
     });
-    void refreshReferences();
+    queueMicrotask(syncPanelVisibility);
     return {
       element,
       focus: () => referencesPanel?.focus(),
@@ -406,6 +401,7 @@ const workbench = mountWorkbench({
 });
 workbench.onDidChange(() => {
   viewWindowHost?.reconcileLayout();
+  syncPanelVisibility();
   activeNamedLayout = null;
   scheduleSaveSettings();
 });
@@ -438,7 +434,7 @@ if (isTauri()) {
     presentation: () => ({ theme: currentTheme(), uiScale: currentUiScale(), locale: getLocale() }),
     context: viewWindowContext,
     onAction: handleViewWindowAction,
-    onLayoutChange: scheduleSaveSettings,
+    onLayoutChange: () => { syncPanelVisibility(); scheduleSaveSettings(); },
   });
   void viewWindowHost.start().catch((error) => console.warn(error));
 }
@@ -723,6 +719,7 @@ function viewWindowContext() {
     activeLine: view ? view.state.doc.lineAt(view.state.selection.main.head).number : 1,
     workspaceTree,
     workspaceFiles,
+    projectMove,
     backlinks: backlinksState,
     references: referencesState,
   };
@@ -868,12 +865,22 @@ function exportTitle(): string {
   const path = activePane().activePath();
   return path ? baseName(path).replace(/\.(md|markdown)$/i, "") : "untitled";
 }
+async function exportActive(format: "html" | "pdf"): Promise<void> {
+  const pane = activePane();
+  const path = pane.activePath();
+  try {
+    if (format === "html") await exportHtml(pane.activeText(), exportTitle(), path, currentFolder);
+    else await exportPdf(pane.activeText(), exportTitle(), path);
+  } catch (error) {
+    errorBanner.show(tr("project.publishError", { msg: error instanceof Error ? error.message : String(error) }));
+  }
+}
 function revealActive(): void {
   const path = activePane().activePath();
   if (path) void revealItemInDir(path);
 }
 function linkTargetKey(path: string | null): string {
-  return (path ?? "").replace(/\\/g, "/").toLocaleLowerCase();
+  return pathKey(path ?? "");
 }
 function linkTargetsFor(path: string | null): LinkTarget[] {
   return workspaceLinkTargets.get(linkTargetKey(path)) ?? [];
@@ -903,15 +910,13 @@ function refreshLinkTargets(path: string | null): Promise<void> {
 function extraExts(getDocPath: () => string | null) {
   return [
     EditorView.updateListener.of((u) => {
-      if (u.selectionSet || u.docChanged) {
-        refreshStatus();
-        refreshOutline();
-        findReplacePanel?.refresh();
-        if (u.docChanged) {
-          refreshProperties();
-          scheduleReferencesRefresh();
-        }
-      }
+      if (!u.selectionSet && !u.docChanged) return;
+      if (typeof paneWorkspace === "undefined" || u.view !== activeView()) return;
+      refreshCursor();
+      // CodeMirror update 안에서 highlight transaction을 다시 dispatch하지 않음.
+      queueMicrotask(() => {
+        if (u.view === activeView()) findReplacePanel?.refresh();
+      });
     }),
     findHighlightExtension(),
     writingModesExtension(() => ({ focus: focusMode, typewriter: typewriterMode })),
@@ -934,78 +939,103 @@ function extraExts(getDocPath: () => string | null) {
   ];
 }
 
-function refreshStatus(): void {
-  if (typeof paneWorkspace === "undefined") return;
+function refreshCursor(): void {
   const view = activeView();
-  const text = view.state.doc.toString();
   const head = view.state.selection.main.head;
   const line = view.state.doc.lineAt(head);
-  chrome.setStatus(text, line.number, head - line.from + 1);
+  chrome.setCursor(line.number, head - line.from + 1);
+  outlinePanel.setActiveLine(line.number);
 }
-function refreshOutline(): void {
-  if (typeof paneWorkspace === "undefined") return;
-  const view = activeView();
-  outlinePanel.render(parseHeadings(view.state.doc.toString()));
-  outlinePanel.setActiveLine(view.state.doc.lineAt(view.state.selection.main.head).number);
-}
-function syncActiveUI(): void {
-  if (typeof paneWorkspace === "undefined") return;
+
+function refreshTitle(): void {
   const pane = activePane();
   const path = pane.activePath();
   chrome.setTitle(path ? baseName(path) : tr("doc.untitled"), pane.activeDirty());
-  tree.setActive(path);
-  refreshStatus();
-  refreshOutline();
-  void refreshLinkTargets(path);
-  void refreshBacklinks();
-  refreshProperties();
+  if (pane.activeConflict()) banner.show();
+  else banner.hide();
+}
+
+function refreshDocumentUI(): void {
+  window.clearTimeout(editorRefreshTimer);
+  editorRefreshTimer = undefined;
+  const text = activePane().activeText();
+  chrome.setWordCount(text);
+  outlinePanel.render(parseHeadings(text));
+  refreshCursor();
+  if (propertiesVisible) propertiesPanel?.render(text);
   void refreshReferences();
   broadcastViewWindowContext();
 }
 
-function refreshProperties(): void {
-  if (!propertiesPanel) return;
-  propertiesPanel.render(typeof paneWorkspace === "undefined" ? null : activeView().state.doc.toString());
+function syncActiveUI(): void {
+  if (typeof paneWorkspace === "undefined") return;
+  const path = activePane().activePath();
+  refreshTitle();
+  tree.setActive(path);
+  void refreshLinkTargets(path);
+  void refreshBacklinks();
+  refreshDocumentUI();
+}
+
+function syncPanelVisibility(): void {
+  const references = viewRegistry.isVisible("references") || !!viewWindowHost?.hasActiveView("references");
+  const backlinks = viewRegistry.isVisible("backlinks") || !!viewWindowHost?.hasActiveView("backlinks");
+  const properties = viewRegistry.isVisible("properties");
+  if (references !== referencesVisible) {
+    referencesVisible = references;
+    void refreshReferences();
+  }
+  if (backlinks !== backlinksVisible) {
+    backlinksVisible = backlinks;
+    void refreshBacklinks();
+  }
+  if (properties && !propertiesVisible && typeof paneWorkspace !== "undefined") propertiesPanel?.render(activePane().activeText());
+  propertiesVisible = properties;
 }
 
 function refreshTags(): void {
   void tagsPanel?.refresh(currentFolder);
 }
 
-function scheduleReferencesRefresh(): void {
-  if (!referencesPanel) return;
-  if (referencesTimer !== undefined) window.clearTimeout(referencesTimer);
-  referencesTimer = window.setTimeout(() => {
-    referencesTimer = undefined;
-    void refreshReferences();
-  }, 200);
+let editRevision = 0;
+function onEditorTextChange(paneId: string, dirtyChanged: boolean): void {
+  editRevision++;
+  hotExitStore.schedule();
+  if (dirtyChanged && paneId === activePane().id) refreshTitle();
+  referencesLoad++;
+  window.clearTimeout(editorRefreshTimer);
+  editorRefreshTimer = window.setTimeout(refreshDocumentUI, 160);
 }
 
 async function refreshReferences(): Promise<void> {
   const project = citationProject;
   const root = currentFolder;
   const request = ++referencesLoad;
+  if (!referencesVisible) return;
   if (!root || !project) {
     referencesState = "noProject";
     referencesPanel?.render(referencesState);
     broadcastViewWindowContext();
     return;
   }
-  referencesState = "loading";
-  referencesPanel?.render(referencesState);
+  if (!Array.isArray(referencesState)) {
+    referencesState = "loading";
+    referencesPanel?.render(referencesState);
+  }
   try {
-    const documents = await projectDocuments(project);
-    if (request !== referencesLoad || !currentFolder || !samePath(currentFolder, root)) return;
+    const paths = new Map(workspaceFiles.map((file) => [projectRelativePath(root, file.path), file.path]));
+    const files = project.files.map((path) => {
+      const absolutePath = paths.get(path);
+      if (!absolutePath) throw new Error(`Missing project document: ${path}`);
+      return { path, absolutePath };
+    });
+    const drafts = new Map(paneWorkspace.drafts());
     const activePath = activePane().activePath();
-    let activeRelative: string | null = null;
-    if (activePath) {
-      try { activeRelative = projectRelativePath(root, activePath); } catch { /* loose file */ }
-    }
-    const currentMarkdown = activeRelative ? activeView().state.doc.toString() : null;
-    referencesState = buildReferenceItems(citationLibrary, documents.map((document) => ({
-      path: document.path,
-      markdown: document.path === activeRelative && currentMarkdown !== null ? currentMarkdown : document.markdown,
-    })), activeRelative);
+    const activeFile = activePath ? files.find((file) => samePath(file.absolutePath, activePath)) : undefined;
+    if (activeFile) drafts.set(pathKey(activeFile.absolutePath), activePane().activeText());
+    const documents = await referenceIndex.load(files, drafts);
+    if (request !== referencesLoad || !currentFolder || !samePath(currentFolder, root)) return;
+    referencesState = buildReferenceItems(citationLibrary, documents, activeFile?.path ?? null);
     referencesPanel?.render(referencesState);
     broadcastViewWindowContext();
   } catch {
@@ -1045,33 +1075,38 @@ async function refreshCitationState(root: string): Promise<void> {
   void refreshReferences();
 }
 
-async function projectDocuments(project: RuneProject): Promise<ProjectDocument[]> {
-  const root = currentFolder;
-  if (!root) throw new Error("No workspace folder");
-  const paths = new Map(workspaceFiles.map((file) => [projectRelativePath(root, file.path), file.path]));
-  const documents = await Promise.all(project.files.map(async (path) => {
-    const absolutePath = paths.get(path);
-    if (!absolutePath) throw new Error(`Missing project document: ${path}`);
-    const result = await commands.readFile(absolutePath);
-    if (result.status === "error") throw new Error(result.error);
-    return { path, absolutePath, markdown: result.data };
-  }));
-  if (!currentFolder || !samePath(currentFolder, root)) throw new Error("Workspace changed while building project");
-  return documents;
-}
+// 별도 창을 거치면 project 객체가 다시 생성되므로 직렬화한 설정과 root로 대조.
+let checkedProject: { root: string; source: string; inspection: ProjectInspection } | null = null;
+let preflightLoad = 0;
 
 async function preflightCurrentProject(project: RuneProject): Promise<ProjectDiagnostic[]> {
   const root = currentFolder;
   if (!root) throw new Error("No workspace folder");
+  const request = ++preflightLoad;
+  checkedProject = null;
+  const source = serializeProject(project);
   const files = workspaceFiles.map((file) => ({ path: projectRelativePath(root, file.path), absolutePath: file.path }));
-  const diagnostics = await preflightProject(project, root, files);
-  if (!currentFolder || !samePath(currentFolder, root)) throw new Error("Workspace changed during project preflight");
-  return diagnostics;
+  const inspection = await inspectProject(project, root, files, paneWorkspace.drafts());
+  if (request !== preflightLoad || !currentFolder || !samePath(currentFolder, root)) {
+    throw new Error("Workspace or project changed during preflight");
+  }
+  if (!hasFatalProjectDiagnostics(inspection.diagnostics)) checkedProject = { root, source, inspection };
+  return inspection.diagnostics;
 }
 
-function projectExportOptions(profile: PublishingProfile, library: CitationLibrary) {
-  return {
-    workspaceRoot: currentFolder ?? undefined,
+async function projectPublication(project: RuneProject, profile: PublishingProfile): Promise<{
+  publication: ProjectPublication;
+  documents: ProjectDocument[];
+}> {
+  const checked = checkedProject;
+  checkedProject = null;
+  if (!checked || !currentFolder || !samePath(currentFolder, checked.root)
+    || checked.source !== serializeProject(project) || profile.id !== activePublishingProfile(project).id) {
+    throw new Error("Project changed after preflight");
+  }
+  const { documents, library, styledCitations } = checked.inspection;
+  const publication = await buildProjectPublication(project, documents, {
+    workspaceRoot: checked.root,
     theme: profile.theme,
     pageSize: profile.pageSize,
     margins: profile.margins,
@@ -1080,18 +1115,10 @@ function projectExportOptions(profile: PublishingProfile, library: CitationLibra
     tableOfContentsDepth: profile.tableOfContentsDepth,
     metadata: profile.metadata,
     citationLibrary: library,
-  };
-}
-
-async function projectPublication(project: RuneProject, profile: PublishingProfile): Promise<{
-  publication: ProjectPublication;
-  documents: ProjectDocument[];
-}> {
-  const documents = await projectDocuments(project);
-  const root = currentFolder;
-  if (!root) throw new Error("No workspace folder");
-  const library = await readCitationLibrary(project, root);
-  return { publication: await buildProjectPublication(project, documents, projectExportOptions(profile, library)), documents };
+    styledCitations,
+  });
+  if (!currentFolder || !samePath(currentFolder, checked.root)) throw new Error("Workspace changed during publication");
+  return { publication, documents };
 }
 
 function previewPublicationHtml(publication: ProjectPublication): string {
@@ -1145,6 +1172,7 @@ async function refreshBacklinks(): Promise<void> {
   const folder = currentFolder;
   const path = typeof paneWorkspace === "undefined" ? null : activePane().activePath();
   const load = ++backlinksLoad;
+  if (!backlinksVisible) return;
   if (!folder || !path) {
     backlinksState = "noDocument";
     backlinksPanel?.render(backlinksState);
@@ -1221,6 +1249,7 @@ async function refreshWorkspaceHeadings(
   let indexed = changedPaths
     ? await commands.updateWorkspaceIndex(dir, changedPaths)
     : await commands.rebuildWorkspaceIndex(dir);
+  if (!currentFolder || !samePath(currentFolder, dir) || load !== workspaceHeadingLoad) return;
   if (changedPaths && indexed.status === "error") {
     indexed = await commands.rebuildWorkspaceIndex(dir);
   }
@@ -1245,22 +1274,42 @@ async function refreshWorkspaceHeadings(
   });
   if (load === workspaceHeadingLoad && currentFolder && samePath(currentFolder, dir)) workspaceHeadings = headings;
 }
-async function refreshFolderContents(dir: string): Promise<void> {
+async function refreshFolderContents(dir: string, opening = false): Promise<boolean> {
+  const request = opening ? ++folderLoad : ++treeLoad;
   const res = await commands.listDir(dir);
-  if (res.status === "error") { console.error(res.error); errorBanner.show(tr("error.openFolder", { msg: res.error })); tree.showError(); throw new Error(res.error); }
+  if (opening ? request !== folderLoad : request !== treeLoad || !currentFolder || !samePath(currentFolder, dir)) return false;
+  if (res.status === "error") {
+    errorBanner.show(tr("error.openFolder", { msg: res.error }));
+    if (!currentFolder) tree.showError();
+    throw new Error(res.error);
+  }
+  if (opening) {
+    treeLoad++;
+    workspaceHeadingLoad++;
+    workspaceLinkTargetVersion++;
+    workspaceLinkTargets.clear();
+    workspaceLinkTargetLoads.clear();
+    workspaceHeadings = [];
+    currentFolder = dir;
+    referenceIndex.invalidate();
+    referencesLoad++;
+    preflightLoad++;
+    checkedProject = null;
+    projectMove = undefined;
+    citationProject = null;
+    citationLibrary = { entries: [], duplicates: [] };
+  }
   workspaceTree = res.data;
   tree.render(workspaceTree, dir);
   workspaceFiles = flattenFiles(workspaceTree);
-  void projectPanel?.refresh(dir, workspaceFiles);
+  void projectPanel?.refresh(dir, workspaceFiles, projectMove);
   broadcastViewWindowContext();
+  return true;
 }
 async function loadFolder(dir: string): Promise<void> {
-  await refreshFolderContents(dir);
-  currentFolder = dir;
-  await refreshCitationState(dir);
-  workspaceHeadings = [];
-  await refreshWorkspaceHeadings(dir, workspaceFiles);
+  if (!await refreshFolderContents(dir, true)) return;
   void commands.watchFolder(dir);
+  await Promise.all([refreshCitationState(dir), refreshWorkspaceHeadings(dir, workspaceFiles)]);
 }
 async function openFolder(): Promise<void> {
   const dir = await open({ directory: true, multiple: false });
@@ -1283,13 +1332,17 @@ function pathChangeDestination(root: string, source: string, input: string): str
   const split = Math.max(source.lastIndexOf("/"), source.lastIndexOf("\\"));
   return split >= 0 ? `${source.slice(0, split + 1)}${input}` : input;
 }
-async function synchronizePathChange(plan: PathChangePlan): Promise<void> {
+async function synchronizePathChange(root: string, plan: PathChangePlan): Promise<void> {
+  referenceIndex.invalidate();
   await paneWorkspace.reconcilePathChange(plan);
+  if (!currentFolder || !samePath(root, currentFolder)) return;
+  projectMove = { planId: plan.planId, source: plan.source, destination: plan.destination };
   await refreshTree();
-  if (currentFolder) {
-    const headings = await commands.workspaceIndexHeadings(currentFolder);
-    if (headings.status === "ok") workspaceHeadings = headings.data;
-  }
+  if (!currentFolder || !samePath(root, currentFolder)) return;
+  void refreshCitationState(root);
+  const headings = await commands.workspaceIndexHeadings(root);
+  if (!currentFolder || !samePath(root, currentFolder)) return;
+  if (headings.status === "ok") workspaceHeadings = headings.data;
   workspaceLinkTargetVersion++;
   workspaceLinkTargets.clear();
   workspaceLinkTargetLoads.clear();
@@ -1301,13 +1354,14 @@ async function renameEntry(path: string, name: string): Promise<void> {
   const next = await promptModal({ title: tr("prompt.rename"), value: name });
   if (!next || next === name) return;
   if (!currentFolder) return;
-  const destination = pathChangeDestination(currentFolder, path, next);
-  await runPathChange(currentFolder, path, destination, {
+  const root = currentFolder;
+  const destination = pathChangeDestination(root, path, next);
+  await runPathChange(root, path, destination, {
     plan: commands.planPathChange,
     apply: commands.applyPathChange,
     dirtyPaths: () => paneWorkspace.dirtyPaths(),
     preview: showPathChangePreview,
-    synchronize: synchronizePathChange,
+    synchronize: (plan) => synchronizePathChange(root, plan),
     showError: (message) => errorBanner.show(tr("error.fileOp", { msg: message })),
     dirtyMessage: tr("pathChange.dirty"),
   });
@@ -1391,10 +1445,23 @@ async function doSave(): Promise<void> {
 
 async function doSaveAs(): Promise<void> {
   const pane = activePane();
-  if (!pane.activeTabId()) return;
+  const tabId = pane.activeTabId();
+  if (!tabId) return;
   const chosen = await save({ filters: [{ name: "Markdown", extensions: ["md"] }] });
   if (typeof chosen !== "string") return;
-  const res = await pane.saveActiveAs(chosen);
+  if (pane !== activePane() || pane.activeTabId() !== tabId) return;
+  const path = pane.activePath();
+  if (path && samePath(path, chosen)) return doSave();
+  if (paneWorkspace.hasOpenPath(chosen)) {
+    errorBanner.show(tr("error.save", { msg: tr("save.alreadyOpen") }));
+    return;
+  }
+  const exists = await commands.pathExists(chosen);
+  if (exists.status === "error") { errorBanner.show(tr("error.save", { msg: exists.error })); return; }
+  const disk = exists.data ? await commands.readFile(chosen) : null;
+  if (disk?.status === "error") { errorBanner.show(tr("error.save", { msg: disk.error })); return; }
+  if (pane !== activePane() || pane.activeTabId() !== tabId || pane.activePath() !== path || paneWorkspace.hasOpenPath(chosen)) return;
+  const res = await pane.saveActiveAs(chosen, disk?.data ?? null);
   if (!res) return;
   if (res.status === "error") { console.error(res.error); errorBanner.show(tr("error.save", { msg: res.error })); return; }
   syncActiveUI();
@@ -1424,10 +1491,10 @@ function paletteItems(): PaletteItem[] {
     { label: tr("cmd.toggleTypewriterMode"), run: () => applyTypewriterMode(!typewriterMode) },
     { label: tr("cmd.toggleFocusLayout"), run: () => applyFocusLayout(!focusLayout) },
     { label: tr("cmd.closeTab"), run: () => { const id = activePane().activeTabId(); if (id) requestClose(id); } },
-    { label: tr("cmd.exportHtml"), run: () => void exportHtml(activeView().state.doc.toString(), exportTitle()) },
+    { label: tr("cmd.exportHtml"), run: () => void exportActive("html") },
     { label: tr("cmd.project"), run: () => commandRegistry.execute(openViewCommandId("project")) },
     { label: tr("cmd.publishAgain"), run: () => { commandRegistry.execute(openViewCommandId("project")); void projectPanel?.publishAgain(); } },
-    { label: tr("cmd.exportPdf"), run: () => void exportPdf(activeView().state.doc.toString(), exportTitle()) },
+    { label: tr("cmd.exportPdf"), run: () => void exportActive("pdf") },
     { label: tr("cmd.findReplace"), run: () => findReplacePanel?.open() },
     ...commandRegistry.commands()
       .filter((command) => command.palette !== false)
@@ -1555,6 +1622,7 @@ async function restore(): Promise<void> {
   if (recovery) {
     await paneWorkspace.restoreHotExit(recovery);
   }
+  workspaceRestored = true;
   hotExitStore.enable(false);
   if (recovery) {
     hotExitStore.schedule();
@@ -1589,8 +1657,8 @@ async function restore(): Promise<void> {
 }
 
 const banner = mountConflictBanner(document.getElementById("main-col")!, {
-  onReload: () => void reloadActive(),
-  onKeep: () => {},
+  onReload: () => void activePane().resolveConflict("reload"),
+  onKeep: () => void activePane().resolveConflict("keep"),
 });
 const errorBanner = mountErrorBanner(document.getElementById("main-col")!);
 const updateBanner = mountUpdateBanner(document.getElementById("main-col")!);
@@ -1625,45 +1693,32 @@ async function checkForUpdates(manual: boolean): Promise<void> {
   }
 }
 
-function samePath(a: string, b: string): boolean {
-  const norm = (s: string) => s.replace(/\\/g, "/").toLowerCase();
-  return norm(a) === norm(b);
-}
-async function reloadActive(): Promise<void> {
-  const pane = activePane();
-  const path = pane.activePath();
-  if (!path) return;
-  const res = await commands.readFile(path);
-  if (res.status === "error") { console.error(res.error); return; }
-  pane.replaceActiveText(res.data, { markSaved: true });
-  syncActiveUI();
-}
 let fsTimer: number | undefined;
 const pendingFsPaths = new Set<string>();
 let nativeDragHasMarkdown = false;
 let nativeDragPreviousTarget: ResolvedDropTarget | null = null;
-let internalTabDrag: TabDragPayload | null = null;
-let internalTabDragActive = false;
-const INTERNAL_DRAG_THRESHOLD_PX = 6;
 function onFsChange(paths: string[]): void {
   paths.forEach((path) => pendingFsPaths.add(path));
   if (fsTimer !== undefined) clearTimeout(fsTimer);
   fsTimer = window.setTimeout(async () => {
     const changedPaths = [...pendingFsPaths];
     pendingFsPaths.clear();
+    referenceIndex.invalidate(changedPaths);
+    referencesLoad++;
+    void paneWorkspace.refreshFiles(changedPaths);
     const folder = currentFolder;
     if (folder) {
       await refreshFolderContents(folder).catch(() => {});
-      void refreshCitationState(folder);
       if (currentFolder && samePath(currentFolder, folder)) {
+        const resources = [projectManifestPath(folder), ...(citationProject?.bibliography ?? [])
+          .map((path) => projectResourceAbsolutePath(folder, path))];
+        if (!changedPaths.length || changedPaths.some((path) => resources.some((resource) => samePath(path, resource)))) {
+          void refreshCitationState(folder);
+        } else {
+          void refreshReferences();
+        }
         void refreshWorkspaceHeadings(folder, workspaceFiles, changedPaths);
       }
-    }
-    const pane = activePane();
-    const path = pane.activePath();
-    if (path && changedPaths.some((p) => samePath(p, path))) {
-      if (!pane.activeDirty()) await reloadActive();
-      else banner.show();
     }
   }, 250);
 }
@@ -1671,18 +1726,18 @@ function elementForPane(selector: string, paneId: string): HTMLElement | null {
   return Array.from(document.querySelectorAll<HTMLElement>(selector))
     .find((element) => element.dataset.paneId === paneId) ?? null;
 }
-function resolveDropTarget(point: { x: number; y: number }): ResolvedDropTarget {
+function resolveDropTarget(point: { x: number; y: number }, last: ResolvedDropTarget | null): ResolvedDropTarget {
   const element = document.elementFromPoint(point.x, point.y);
   const tabbar = element?.closest<HTMLElement>(".pane-tabbar");
   if (tabbar?.dataset.paneId) return { kind: "tabbar", paneId: tabbar.dataset.paneId };
 
   const pane = element?.closest<HTMLElement>(".editor-pane-root");
   if (!pane?.dataset.paneId) return { kind: "none", paneId: null };
-  const previous = nativeDragPreviousTarget?.kind === "pane-edge" && nativeDragPreviousTarget.paneId === pane.dataset.paneId
+  const previous = last?.kind === "pane-edge" && last.paneId === pane.dataset.paneId
     ? {
         kind: "pane-edge" as const,
-        direction: nativeDragPreviousTarget.direction,
-        side: nativeDragPreviousTarget.side,
+        direction: last.direction,
+        side: last.side,
       }
     : null;
   return { paneId: pane.dataset.paneId, ...hitPaneDropZone(pane.getBoundingClientRect(), point, { previous }) };
@@ -1735,8 +1790,8 @@ function menuAction(id: string): void {
     case "file.openFolder": void openFolder(); break;
     case "file.save": void doSave(); break;
     case "file.saveAs": void doSaveAs(); break;
-    case "file.exportHtml": void exportHtml(activeView().state.doc.toString(), exportTitle()); break;
-    case "file.exportPdf": void exportPdf(activeView().state.doc.toString(), exportTitle()); break;
+    case "file.exportHtml": void exportActive("html"); break;
+    case "file.exportPdf": void exportActive("pdf"); break;
     case "app.quit": void getCurrentWebviewWindow().close(); break;
     case "view.toggleSidebar": commandRegistry.execute(togglePartCommandId("primarySidebar")); break;
     case "view.togglePanel": commandRegistry.execute(togglePartCommandId("panel")); break;
@@ -1768,7 +1823,7 @@ function bindNativeFileDrop(): void {
       }
 
       const point = physicalToCssPoint(payload.position, window.devicePixelRatio);
-      const target = resolveDropTarget(point);
+      const target = resolveDropTarget(point, nativeDragPreviousTarget);
       if (payload.type === "drop") {
         nativeDragHasMarkdown = false;
         nativeDragPreviousTarget = null;
@@ -1788,54 +1843,21 @@ function bindNativeFileDrop(): void {
     console.warn(error);
   }
 }
-// Dragging an already-open tab (VSCode-style split/move), as opposed to a file
-// dragged in from the OS above. Deliberately NOT HTML5 draggable/dragover/drop:
-// Windows requires dragDropEnabled:false in tauri.conf.json for those events to
-// fire at all, and this app can't set that without breaking OS file drag-in
-// (bindNativeFileDrop, above, depends on it). So this reuses the same drop-zone
-// hit-testing and overlay but drives it from plain mousemove/mouseup, gated by
-// a small movement threshold so an ordinary tab click never triggers it.
-function bindInternalTabDrop(): void {
-  window.addEventListener("mousemove", (event) => {
-    if (!internalTabDrag) return;
-    if (!internalTabDragActive) {
-      const dx = event.clientX - internalTabDrag.startX;
-      const dy = event.clientY - internalTabDrag.startY;
-      if (Math.hypot(dx, dy) < INTERNAL_DRAG_THRESHOLD_PX) return;
-      internalTabDragActive = true;
-      setDragDebug(`drag active (threshold crossed) path=${internalTabDrag.path ?? "null"}`);
-    }
-    const target = resolveDropTarget({ x: event.clientX, y: event.clientY });
-    nativeDragPreviousTarget = target;
-    showDropOverlay(target);
-    setDragDebug(`move: (${event.clientX},${event.clientY}) kind=${target.kind} paneId=${target.paneId ?? "null"}`);
-  });
-  window.addEventListener("mouseup", (event) => {
-    if (!internalTabDrag) return;
-    const payload = internalTabDrag;
-    const wasActive = internalTabDragActive;
-    internalTabDrag = null;
-    internalTabDragActive = false;
-    nativeDragPreviousTarget = null;
-    hideDropOverlay();
-    if (!wasActive) { setDragDebug("mouseup: drag never crossed threshold, ignored"); return; }
-    const target = resolveDropTarget({ x: event.clientX, y: event.clientY });
-    setDragDebug(
-      `mouseup: (${event.clientX},${event.clientY}) kind=${target.kind} paneId=${target.paneId ?? "null"} ` +
-      `payload.path=${payload.path ?? "null"} payload.paneId=${payload.paneId} resolving...`,
-    );
-    void handleInternalTabDrop({
-      payload: { ...payload, duplicate: event.ctrlKey || event.metaKey },
-      target,
-      openInPane: openDroppedPathInPane,
-      splitInPane: splitDroppedPathInPane,
-      closeTab: (paneId, tabId) => paneWorkspace.closeTabInPane(paneId, tabId),
-    }).then(
-      (ok) => setDragDebug(`drop result: ${ok} (kind=${target.kind} paneId=${target.paneId ?? "null"})`),
-      (err) => setDragDebug(`drop THREW: ${String(err)}`),
-    );
-  });
-}
+// OS file drop은 Tauri가 처리. 내부 tab drag는 WebView의 mouse event만 사용.
+const tabDrag = createTabDrag({
+  resolve: resolveDropTarget,
+  preview: showDropOverlay,
+  hide: hideDropOverlay,
+  drop: (payload, target) => paneWorkspace.dropTab(payload, target),
+});
+window.addEventListener("mousedown", tabDrag.cancel, true);
+window.addEventListener("pointercancel", tabDrag.cancel, true);
+window.addEventListener("mousemove", tabDrag.move, true);
+window.addEventListener("mouseup", (event) => {
+  if (event.button === 0) void tabDrag.end(event).catch((error) => errorBanner.show(String(error)));
+}, true);
+window.addEventListener("blur", tabDrag.cancel);
+window.addEventListener("keydown", (event) => { if (event.key === "Escape") tabDrag.cancel(); });
 
 paneWorkspace = createPaneWorkspace({
   host: editorRoot,
@@ -1843,8 +1865,10 @@ paneWorkspace = createPaneWorkspace({
   extraExtensions: extraExts,
   initialSplitRatio: currentSplitRatio(),
   readFile: commands.readFile,
-  writeFile: commands.writeFile,
+  writeFileIfUnchanged: commands.writeFileIfUnchanged,
   onActivePaneChange: () => syncActiveUI(),
+  onTextChange: onEditorTextChange,
+  onSaved: (path) => referenceIndex.invalidate([path]),
   onActiveDocumentChange: () => {
     syncActiveUI();
     hotExitStore.schedule();
@@ -1854,15 +1878,11 @@ paneWorkspace = createPaneWorkspace({
   onSaveError: (msg) => errorBanner.show(tr("error.save", { msg })),
   onSplitRatioChange: (ratio) => applySplitRatio(ratio),
   onTabContextMenu: tabMenu,
-  onTabDragStart: (payload) => {
-    internalTabDrag = payload;
-    internalTabDragActive = false;
-    setDragDebug(`mousedown: paneId=${payload.paneId} path=${payload.path ?? "null"} at (${payload.startX},${payload.startY})`);
-  },
+  onTabDragStart: tabDrag.start,
   canCloseDirtyTab: () => confirm(tr("confirm.closeDirty")),
 });
 bindNativeFileDrop();
-bindInternalTabDrop();
+let workspaceRestored = false;
 void restore().then(
   () => {
     settingsSaveScheduler.enable();
@@ -1875,33 +1895,51 @@ void restore().then(
 );
 
 let mainClosePending = false;
-if (isTauri()) void getCurrentWebviewWindow().onCloseRequested(async (event) => {
-  if (mainClosePending) return;
+async function closeMainWindow(event: { preventDefault(): void }): Promise<void> {
+  if (!mainClosePending && !workspaceRestored && !paneWorkspace.hasDirtyTabs()) return;
   event.preventDefault();
+  if (mainClosePending) return;
   mainClosePending = true;
+  const restoredAtClose = workspaceRestored;
   try {
     await paneWorkspace.flushSaves();
+    const approvedRevision = editRevision;
+    const checkEdits = () => {
+      if (editRevision !== approvedRevision) throw new Error(tr("error.closeEdited"));
+    };
     if (paneWorkspace.hasDirtyTabs()
       && !(await confirmDialog(tr("confirm.closeDirty"), { title: "Rune", kind: "warning" }))) {
       mainClosePending = false;
       viewWindowHost?.cancelShutdown();
       return;
     }
-    await viewWindowHost?.prepareForShutdown();
-    const saved = await commands.saveSettings(settingsSnapshot());
-    if (saved.status === "error") throw new Error(saved.error);
-    await hotExitStore.discard();
+    checkEdits();
+    editorRoot.inert = true;
+    if (restoredAtClose) {
+      await viewWindowHost?.prepareForShutdown();
+      const saved = await commands.saveSettings(settingsSnapshot());
+      if (saved.status === "error") throw new Error(saved.error);
+      checkEdits();
+      await hotExitStore.discard();
+      checkEdits();
+    }
     await getCurrentWebviewWindow().destroy();
   } catch (error) {
+    editorRoot.inert = false;
     mainClosePending = false;
     viewWindowHost?.cancelShutdown();
     errorBanner.show(error instanceof Error ? error.message : String(error));
+    hotExitStore.schedule();
+    await hotExitStore.flush().catch(showHotExitError);
   }
-});
+}
+if (isTauri()) void getCurrentWebviewWindow().onCloseRequested(closeMainWindow);
 
 window.addEventListener("blur", () => {
+  if (mainClosePending) return;
   void (async () => {
     await paneWorkspace.flushSaves();
+    if (mainClosePending) return;
     hotExitStore.schedule();
     await hotExitStore.flush().catch(showHotExitError);
   })();
@@ -1928,5 +1966,5 @@ window.addEventListener("keydown", (e) => {
   if (mod && !e.shiftKey && e.key.toLowerCase() === "s") { e.preventDefault(); void doSave(); return; }
   if (mod && e.key.toLowerCase() === "n") { e.preventDefault(); newDoc(); return; }
   if (mod && e.key.toLowerCase() === "w") { e.preventDefault(); const id = activePane().activeTabId(); if (id) requestClose(id); return; }
-  if (mod && e.key.toLowerCase() === "e") { e.preventDefault(); void exportHtml(activeView().state.doc.toString(), exportTitle()); return; }
+  if (mod && e.key.toLowerCase() === "e") { e.preventDefault(); void exportActive("html"); return; }
 });

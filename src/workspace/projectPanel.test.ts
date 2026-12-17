@@ -144,6 +144,41 @@ describe("Project View data", () => {
     expect(writeFileIfUnchanged).toHaveBeenCalled();
   });
 
+  it("remaps a folder in the saved revision and preserves unsaved settings across refreshes", async () => {
+    const project = createProject("Book", ["old/a.md"]);
+    project.bibliography = ["old/main.bib"];
+    Object.assign(project.publishing.profiles[0], { csl: "old/style.csl", outputDirectory: "old/out" });
+    const original = serializeProject(project);
+    const moved = original.replaceAll("old/", "new/");
+    pathExists.mockResolvedValue({ status: "ok", data: true });
+    readFile.mockResolvedValueOnce({ status: "ok", data: original }).mockResolvedValueOnce({ status: "ok", data: moved });
+    const panel = mountProjectPanel(host as unknown as HTMLElement, vi.fn(), vi.fn(), vi.fn());
+    await panel.refresh("/w", [{ path: "/w/old/a.md" }]);
+    const title = host.descendants().find((node) => node.className === "project-title")!;
+    title.value = "Local title";
+    title.dispatch("input");
+    const move = { planId: "one", source: "/w/old", destination: "/w/new" };
+    await panel.refresh("/w", [{ path: "/w/new/a.md" }], move);
+    await panel.refresh("/w", [{ path: "/w/new/a.md" }], move);
+    button("Save project").dispatch("click");
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(writeFileIfUnchanged).toHaveBeenCalledWith("/w/.rune-project.json", moved, moved.replace("Book", "Local title"));
+  });
+
+  it("does not accept an unrelated manifest edit as part of a rename", async () => {
+    const original = serializeProject(createProject("Book", ["a.md"]));
+    pathExists.mockResolvedValue({ status: "ok", data: true });
+    readFile.mockResolvedValueOnce({ status: "ok", data: original })
+      .mockResolvedValueOnce({ status: "ok", data: serializeProject(createProject("Other", ["b.md"])) });
+    writeFileIfUnchanged.mockResolvedValue({ status: "ok", data: false });
+    const panel = mountProjectPanel(host as unknown as HTMLElement, vi.fn(), vi.fn(), vi.fn());
+    await panel.refresh("/w", [{ path: "/w/a.md" }]);
+    await panel.refresh("/w", [{ path: "/w/b.md" }], { planId: "two", source: "/w/a.md", destination: "/w/b.md" });
+    expect(host.textContent).toContain("changed outside Rune");
+    button("Save project").dispatch("click");
+    expect(writeFileIfUnchanged).toHaveBeenCalledWith("/w/.rune-project.json", original, expect.any(String));
+  });
+
   it("offers and persists DOCX in the active version 2 publishing profile", async () => {
     const panel = mountProjectPanel(host as unknown as HTMLElement, vi.fn(), vi.fn(), vi.fn());
     await panel.refresh("C:\\book", [{ path: "C:\\book\\a.md" }]);

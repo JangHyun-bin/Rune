@@ -203,6 +203,7 @@ export function mountOutlinePanel(el: HTMLElement, onJump: (line: number) => voi
       draw();
     },
     setActiveLine(line) {
+      if (activeLine === line) return;
       activeLine = line;
       updateActive(true);
     },

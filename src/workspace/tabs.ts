@@ -1,15 +1,32 @@
-export interface Tab { id: string; path: string | null; savedText: string; currentText: string; }
+import { samePath } from "./paths";
+
+export interface Tab {
+  id: string;
+  path: string | null;
+  savedText: string;
+  currentText: string;
+  pendingText?: string;
+  // undefined면 충돌 없음. null이면 원본이 사라졌거나 읽을 수 없는 상태.
+  externalText?: string | null;
+}
 export interface TabsState { tabs: Tab[]; activeId: string | null; }
 
 let counter = 0;
 function newId(): string { counter += 1; return "t" + counter; }
 
+export function duplicateTab(tab: Tab): Tab {
+  return { ...tab, id: newId() };
+}
+
 export function emptyTabs(): TabsState { return { tabs: [], activeId: null }; }
 export function activeTab(s: TabsState): Tab | null { return s.tabs.find((t) => t.id === s.activeId) ?? null; }
-export function tabDirty(t: Tab): boolean { return t.currentText !== t.savedText; }
+export function tabDirty(t: Tab): boolean {
+  return t.currentText !== t.savedText || t.externalText !== undefined
+    || (t.pendingText !== undefined && t.pendingText !== t.currentText);
+}
 
 export function openOrFocus(s: TabsState, path: string, text: string): TabsState {
-  const existing = s.tabs.find((t) => t.path === path);
+  const existing = s.tabs.find((t) => t.path !== null && samePath(t.path, path));
   if (existing) return { ...s, activeId: existing.id };
   const tab: Tab = { id: newId(), path, savedText: text, currentText: text };
   return { tabs: [...s.tabs, tab], activeId: tab.id };

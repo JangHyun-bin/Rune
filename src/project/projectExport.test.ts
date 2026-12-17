@@ -56,6 +56,39 @@ describe("project HTML assembly", () => {
     expect(documents.map((document) => document.markdown)).toEqual(source);
   });
 
+  it("uses the source heading for the TOC and preserves locators in the built-in format", async () => {
+    const citationLibrary = {
+      entries: [{ key: "yes", type: "book", sourcePath: "a.bib", fields: { author: "Han, Mina", year: "2024" } }],
+      duplicates: [],
+    };
+    const { html } = await buildProjectPublication(createProject("Book", ["a.md"]), [
+      { path: "a.md", markdown: "# A [@yes]\r\nSee [@yes, p. 34].\r\n\r\n    [@not-cited]" },
+    ], { tableOfContents: true, citationLibrary });
+    const toc = html.match(/class="toc-entry toc-level-1"><a href="#([^"]+)"/);
+    expect(html).toContain(`<h1 id="${toc![1]}">`);
+    expect(html).toContain('See (<a href="#rune-reference-yes">Han, 2024</a>, p. 34).');
+    expect(html).toContain("[@not-cited]");
+    expect(html).not.toContain("!rune-cite-");
+  });
+
+  it("preserves per-document languages, style endnotes and links from citation headings", async () => {
+    const project = createProject("Book", ["a.md", "b.md"]);
+    const { html } = await buildProjectPublication(project, [
+      { path: "a.md", markdown: "---\nlang: ja\n---\n# Intro [@key]" },
+      { path: "b.md", markdown: "---\nlang: en-GB\n---\nNext [@key]." },
+    ], {
+      tableOfContents: true,
+      styledCitations: { citations: ["First", "Ibid."], references: [], hangingIndent: false, notes: true },
+    });
+    expect(html).toContain('<html lang="ja">');
+    expect(html).toContain('data-project-file="b.md" lang="en-GB"');
+    expect(html).toContain('href="#rune-note-1"');
+    expect(html).toContain('<li id="rune-note-2">Ibid.</li>');
+    const toc = html.match(/class="toc-entry toc-level-1"><a href="#([^"]+)"/);
+    expect(html).toContain(`<h1 id="${toc![1]}">`);
+    expect(html).not.toContain("!rune-cite-");
+  });
+
   it("builds safe external publication paths on Windows and POSIX", () => {
     expect(projectOutputPath("C:\\book", "exports", "My: Book", "docx"))
       .toBe("C:\\book\\exports\\My_ Book.docx");

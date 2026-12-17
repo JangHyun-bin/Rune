@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createEditorPane } from "./editorPane";
+import { createEditorPane, type EditorPaneOptions } from "./editorPane";
+import { createPaneWorkspace } from "./paneWorkspace";
 
 type Listener = (event: Event) => void;
 
@@ -136,6 +137,8 @@ class FakeEditorView {
     parent.appendChild(this.dom);
   }
 
+  focus = vi.fn();
+
   setState(state: FakeState): void {
     this.state = state;
   }
@@ -178,12 +181,12 @@ function createFakeState(
 
 vi.mock("../editor/editor", () => ({
   editorState: (
-    doc: string,
+    doc: string | FakeState,
     onChange: (text: string) => void,
     _extraExtensions: unknown[],
     mode: string,
     getDocPath: () => string | null,
-  ) => createFakeState(doc, onChange, mode, getDocPath),
+  ) => createFakeState(typeof doc === "string" ? doc : doc.doc.toString(), onChange, mode, getDocPath),
   createEditorView: (parent: TestElement, state: FakeState) => new FakeEditorView(parent, state),
 }));
 
@@ -245,6 +248,256 @@ describe("editor pane", () => {
     vi.unstubAllGlobals();
   });
 
+  function memoryWorkspace() {
+    const disk = new Map([["/w/a.md", "A"], ["/w/b.md", "B"]]);
+    const readFile = vi.fn(async (path: string) => disk.has(path)
+      ? { status: "ok" as const, data: disk.get(path)! }
+      : { status: "error" as const, error: "missing" });
+    const write = vi.fn<EditorPaneOptions["writeFileIfUnchanged"]>(async (path, expected, next) => {
+      const matches = (disk.get(path) ?? null) === expected;
+      if (matches) disk.set(path, next);
+      return { status: "ok" as const, data: matches };
+    });
+    const workspace = createPaneWorkspace({
+      host: document.createElement("div"), editorMode: "source",
+      readFile, writeFileIfUnchanged: write,
+      onActivePaneChange: vi.fn(), onActiveDocumentChange: vi.fn(), onRequestSaveSettings: vi.fn(),
+    });
+    return { disk, readFile, write, workspace, pane: workspace.activePane() };
+  }
+
+  it("holds autosave, manual save and flush until the affected tab resolves a conflict", async () => {
+    const { disk, pane, workspace, write } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    editActiveText(pane, "mine");
+    disk.set("/w/a.md", "external");
+    await workspace.refreshFiles(["/w/a.md"]);
+    expect(pane.activeConflict()).toBe(true);
+    await vi.advanceTimersByTimeAsync(900);
+    await pane.saveActive();
+    await workspace.flushSaves();
+    expect(write).not.toHaveBeenCalled();
+    expect(disk.get("/w/a.md")).toBe("external");
+    expect(pane.hotExitSnapshot()?.tabs[0].currentText).toBe("mine");
+    disk.set("/w/a.md", "newer");
+    await pane.resolveConflict("keep");
+    expect(disk.get("/w/a.md")).toBe("newer");
+    expect(pane.activeConflict()).toBe(true);
+    await pane.resolveConflict("keep");
+    expect(disk.get("/w/a.md")).toBe("mine");
+    expect(pane.activeDirty()).toBe(false);
+    workspace.destroy();
+  });
+
+  it("protects against missed watcher events and deletion, including Save As to the same path", async () => {
+    const { disk, pane, workspace } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    editActiveText(pane, "mine");
+    disk.set("/w/a.md", "external");
+    await pane.saveActiveAs("/w/a.md", "external");
+    expect(pane.activeConflict()).toBe(true);
+    expect(disk.get("/w/a.md")).toBe("external");
+    await pane.resolveConflict("reload");
+    expect(pane.activeText()).toBe("external");
+    expect(pane.activeDirty()).toBe(false);
+    editActiveText(pane, "after deletion");
+    disk.delete("/w/a.md");
+    await vi.advanceTimersByTimeAsync(800);
+    expect(pane.activeConflict()).toBe(true);
+    expect(disk.has("/w/a.md")).toBe(false);
+    await pane.resolveConflict("keep");
+    expect(disk.get("/w/a.md")).toBe("after deletion");
+    workspace.destroy();
+  });
+
+  it("does not apply a delayed disk read to a new active tab or a newer edit", async () => {
+    const { readFile, pane, workspace } = memoryWorkspace();
+    await pane.openPath("/w/b.md");
+    await pane.openPath("/w/a.md");
+    const delayed = deferred<{ status: "ok"; data: string }>();
+    readFile.mockImplementationOnce(() => delayed.promise);
+    const refresh = workspace.refreshFiles(["/w/a.md"]);
+    pane.switchTo(pane.nthTabId(1)!);
+    editActiveText(pane, "unsaved B");
+    delayed.resolve({ status: "ok", data: "external A" });
+    await refresh;
+    expect(pane.activeText()).toBe("unsaved B");
+    expect(pane.activeDirty()).toBe(true);
+    pane.switchTo(pane.nthTabId(2)!);
+    expect(pane.activeText()).toBe("external A");
+    editActiveText(pane, "mine");
+    await workspace.refreshFiles(["/w/a.md"]);
+    expect(pane.activeConflict()).toBe(true);
+    const reload = pane.resolveConflict("reload");
+    editActiveText(pane, "newer");
+    await reload;
+    expect(pane.activeText()).toBe("newer");
+    expect(pane.activeConflict()).toBe(true);
+    workspace.destroy();
+  });
+
+  it("retains edits made after a rename was applied while its rewritten link was being read", async () => {
+    const { pane, workspace, readFile, write } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    const latest = deferred<{ status: "ok"; data: string }>();
+    readFile.mockImplementationOnce(() => latest.promise);
+    const refresh = pane.reconcilePathChange({
+      pathChanges: [{ from: "/w/a.md", to: "/w/new.md" }],
+      edits: [{ path: "/w/a.md", resultingPath: "/w/new.md", replacements: [] }],
+    });
+    editActiveText(pane, "after rename");
+    latest.resolve({ status: "ok", data: "[link](new.md)" });
+    await refresh;
+    await vi.advanceTimersByTimeAsync(900);
+    expect(pane.activePath()).toBe("/w/new.md");
+    expect(pane.activeText()).toBe("after rename");
+    expect(pane.activeConflict()).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    workspace.destroy();
+  });
+
+  it("updates clean peers and preserves conflicting drafts when both panes edit the same path", async () => {
+    const { disk, pane, workspace } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    await workspace.splitActivePaneAndOpen("/w/a.md", "row", "after");
+    const peer = workspace.activePane();
+    editActiveText(pane, "first");
+    await pane.saveActive();
+    expect(peer.activeText()).toBe("first");
+    expect(peer.activeDirty()).toBe(false);
+    editActiveText(peer, "second");
+    editActiveText(pane, "third");
+    await pane.saveActive();
+    await workspace.flushSaves();
+    expect(peer.activeText()).toBe("second");
+    expect(peer.activeConflict()).toBe(true);
+    expect(disk.get("/w/a.md")).toBe("third");
+    expect(workspace.hotExitSnapshot("/w")?.panes[0].tabs[0].currentText).toBe("second");
+    workspace.destroy();
+  });
+
+  it("preserves recovery text on I/O errors and does not retry a stale Save As", async () => {
+    const { disk, pane, workspace, write } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    editActiveText(pane, "mine");
+    write.mockResolvedValueOnce({ status: "error", error: "no space" });
+    await pane.saveActive();
+    expect(pane.activeDirty()).toBe(true);
+    expect(pane.hotExitSnapshot()?.tabs[0].currentText).toBe("mine");
+    expect(await pane.saveActiveAs("/w/b.md", "old B")).toMatchObject({ status: "error" });
+    expect(pane.activePath()).toBe("/w/a.md");
+    expect(disk.get("/w/b.md")).toBe("B");
+    workspace.destroy();
+  });
+
+  it("opens the Save As destination once even when the request arrives during the write", async () => {
+    const { disk, pane, workspace, write } = memoryWorkspace();
+    const pending = deferred<{ status: "ok"; data: true }>();
+    await pane.openPath("/w/a.md");
+    const original = pane.activeTabId();
+    editActiveText(pane, "new B");
+    write.mockImplementationOnce(() => pending.promise);
+    const writing = pane.saveActiveAs("/w/b.md", "B");
+    const opening = pane.openPath("/w/b.md");
+    await flushPromises();
+    disk.set("/w/b.md", "new B");
+    pending.resolve({ status: "ok", data: true });
+    await Promise.all([opening, writing]);
+    expect(pane.tabsSnapshot().openTabs).toEqual(["/w/b.md"]);
+    expect(pane.activeTabId()).toBe(original);
+    expect(pane.activeText()).toBe("new B");
+    expect(disk.get("/w/a.md")).toBe("A");
+    workspace.destroy();
+  });
+
+  function dragFrom(pane: ReturnType<typeof createEditorPane>, duplicate = false) {
+    return {
+      paneId: pane.id, tabId: pane.activeTabId()!, path: pane.activePath(),
+      duplicate, startX: 0, startY: 0,
+    };
+  }
+  const edge = { kind: "pane-edge", paneId: "pane-1", direction: "row", side: "after" } as const;
+
+  it("moves the only dirty tab into a split without reopening disk or removing the split", async () => {
+    const { pane, workspace, disk, readFile, write } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    editActiveText(pane, "unsaved A");
+    const payload = dragFrom(pane);
+    expect(await workspace.dropTab(payload, edge)).toBe(true);
+    expect(workspace.snapshot().panes.map((item) => item.openTabs)).toEqual([[], ["/w/a.md"]]);
+    expect(pane.activePath()).toBeNull();
+    expect(pane.activeText()).toBe("");
+    const moved = workspace.activePane();
+    expect(moved.activeTabId()).toBe(payload.tabId);
+    expect(moved.activeText()).toBe("unsaved A");
+    expect(moved.activeDirty()).toBe(true);
+    expect(readFile).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+    editActiveText(moved, "after move");
+    expect(pane.activeDirty()).toBe(false);
+    expect(workspace.hotExitSnapshot("/w")?.panes[0].id).toBe(moved.id);
+    await vi.advanceTimersByTimeAsync(801);
+    expect(disk.get("/w/a.md")).toBe("after move");
+    expect(write).toHaveBeenCalledOnce();
+    workspace.destroy();
+  });
+
+  it("duplicates the current draft with distinct tab ids and refuses a conflicting center drop", async () => {
+    const { pane, workspace, disk } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    editActiveText(pane, "draft");
+    expect(await workspace.dropTab(dragFrom(pane, true), edge)).toBe(true);
+    const duplicate = workspace.activePane();
+    expect(duplicate.activeTabId()).not.toBe(pane.activeTabId());
+    expect(duplicate.activeText()).toBe("draft");
+    expect(workspace.drafts().get(pane.activePath()!)).toBe("draft");
+    editActiveText(duplicate, "another");
+    expect(workspace.drafts().get(pane.activePath()!)).toBeNull();
+    expect(await workspace.dropTab(dragFrom(pane), { kind: "pane-center", paneId: duplicate.id })).toBe(false);
+    expect(pane.activeText()).toBe("draft");
+    expect(duplicate.activeText()).toBe("another");
+    expect(disk.get("/w/a.md")).toBe("A");
+    workspace.destroy();
+  });
+
+  it("moves an inactive tab to another pane, preserving its unresolved external conflict", async () => {
+    const { pane, workspace, disk } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    editActiveText(pane, "my A");
+    disk.set("/w/a.md", "their A");
+    await workspace.refreshFiles(["/w/a.md"]);
+    const payload = dragFrom(pane);
+    pane.newDoc();
+    editActiveText(pane, "untitled");
+    const other = await workspace.splitActivePaneAndOpen("/w/b.md", "row", "before");
+    expect(await workspace.dropTab(payload, { kind: "pane-center", paneId: other! })).toBe(true);
+    expect(pane.activeText()).toBe("untitled");
+    expect(workspace.activePane().activeConflict()).toBe(true);
+    expect(workspace.activePane().activeText()).toBe("my A");
+    await workspace.flushSaves();
+    expect(disk.get("/w/a.md")).toBe("their A");
+    workspace.destroy();
+  });
+
+  it("waits for an in-flight save and rejects stale drags without changing layout", async () => {
+    const { pane, workspace, write } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    const payload = dragFrom(pane);
+    const pending = deferred<{ status: "ok"; data: true }>();
+    write.mockImplementationOnce(() => pending.promise);
+    editActiveText(pane, "saving");
+    const saving = pane.saveActive();
+    const moving = workspace.dropTab(payload, edge);
+    expect(workspace.snapshot().panes).toHaveLength(1);
+    pending.resolve({ status: "ok", data: true });
+    await saving;
+    expect(await moving).toBe(true);
+    expect(workspace.activePane().activeDirty()).toBe(false);
+    expect(await workspace.dropTab(payload, edge)).toBe(false);
+    expect(workspace.snapshot().panes).toHaveLength(2);
+    workspace.destroy();
+  });
+
   it("opens a path into a pane and reports active path", async () => {
     const host = document.createElement("div");
     const pane = createEditorPane({
@@ -252,7 +505,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -280,7 +533,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile,
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings,
@@ -306,7 +559,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -332,7 +585,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: path })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange,
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -350,14 +603,14 @@ describe("editor pane", () => {
 
   it("saves the active path text and clears dirty state", async () => {
     const host = document.createElement("div");
-    const writeFile = vi.fn(async () => ({ status: "ok" as const, data: null }));
+    const writeFileIfUnchanged = vi.fn(async () => ({ status: "ok" as const, data: true }));
     const onDirtyChange = vi.fn();
     const pane = createEditorPane({
       id: "pane-1",
       host,
       editorMode: "source",
       readFile: vi.fn(async () => ({ status: "ok" as const, data: "# Old" })),
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange,
       onRequestSaveSettings: vi.fn(),
@@ -371,7 +624,7 @@ describe("editor pane", () => {
 
     await pane.saveActive();
 
-    expect(writeFile).toHaveBeenCalledWith("/w/a.md", "# Edited");
+    expect(writeFileIfUnchanged).toHaveBeenCalledWith("/w/a.md", "# Old", "# Edited");
     expect(pane.activeDirty()).toBe(false);
 
     pane.destroy();
@@ -379,14 +632,14 @@ describe("editor pane", () => {
 
   it("keeps a delayed save bound to the tab that started it", async () => {
     const host = document.createElement("div");
-    const pendingWrite = deferred<{ status: "ok"; data: null }>();
-    const writeFile = vi.fn(() => pendingWrite.promise);
+    const pendingWrite = deferred<{ status: "ok"; data: true }>();
+    const writeFileIfUnchanged = vi.fn(() => pendingWrite.promise);
     const pane = createEditorPane({
       id: "pane-1",
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -399,10 +652,10 @@ describe("editor pane", () => {
 
     const save = pane.saveActive();
     clickTab(host, 1);
-    pendingWrite.resolve({ status: "ok", data: null });
+    pendingWrite.resolve({ status: "ok", data: true });
     await save;
 
-    expect(writeFile).toHaveBeenCalledWith("/w/a.md", "# A edited");
+    expect(writeFileIfUnchanged).toHaveBeenCalledWith("/w/a.md", "# /w/a.md", "# A edited");
     expect(pane.activePath()).toBe("/w/b.md");
     expect(pane.activeText()).toBe("# /w/b.md");
     expect(pane.activeDirty()).toBe(false);
@@ -417,10 +670,10 @@ describe("editor pane", () => {
 
   it("serializes overlapping saves for the same tab", async () => {
     const host = document.createElement("div");
-    const firstWrite = deferred<{ status: "ok"; data: null }>();
-    const secondWrite = deferred<{ status: "ok"; data: null }>();
+    const firstWrite = deferred<{ status: "ok"; data: true }>();
+    const secondWrite = deferred<{ status: "ok"; data: true }>();
     const onRequestSaveSettings = vi.fn();
-    const writeFile = vi.fn((_path: string, contents: string) => {
+    const writeFileIfUnchanged = vi.fn((_path: string, _expected: string | null, contents: string) => {
       if (contents === "# v1") return firstWrite.promise;
       if (contents === "# v2") return secondWrite.promise;
       throw new Error(`Unexpected save text: ${contents}`);
@@ -430,7 +683,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async () => ({ status: "ok" as const, data: "# Old" })),
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings,
@@ -444,19 +697,19 @@ describe("editor pane", () => {
     editActiveText(pane, "# v2");
     const secondSave = pane.saveActive();
 
-    expect(writeFile).toHaveBeenNthCalledWith(1, "/w/a.md", "# v1");
-    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(writeFileIfUnchanged).toHaveBeenNthCalledWith(1, "/w/a.md", "# Old", "# v1");
+    expect(writeFileIfUnchanged).toHaveBeenCalledTimes(1);
     expect(pane.activeDirty()).toBe(true);
 
-    firstWrite.resolve({ status: "ok", data: null });
+    firstWrite.resolve({ status: "ok", data: true });
     await Promise.resolve();
 
-    expect(writeFile).toHaveBeenNthCalledWith(2, "/w/a.md", "# v2");
+    expect(writeFileIfUnchanged).toHaveBeenNthCalledWith(2, "/w/a.md", "# v1", "# v2");
     expect(pane.activeText()).toBe("# v2");
     expect(pane.activeDirty()).toBe(true);
     expect(onRequestSaveSettings).not.toHaveBeenCalled();
 
-    secondWrite.resolve({ status: "ok", data: null });
+    secondWrite.resolve({ status: "ok", data: true });
     await Promise.all([firstSave, secondSave]);
 
     expect(pane.activeText()).toBe("# v2");
@@ -466,15 +719,63 @@ describe("editor pane", () => {
     pane.destroy();
   });
 
+  it("preserves an undo while a refused save is checking the newer disk version", async () => {
+    const { workspace, pane, readFile, write } = memoryWorkspace();
+    await pane.openPath("/w/a.md");
+    editActiveText(pane, "in flight");
+    write.mockResolvedValueOnce({ status: "ok", data: false });
+    const external = deferred<{ status: "ok"; data: string }>();
+    readFile.mockImplementationOnce(() => external.promise);
+    const saving = pane.saveActive();
+    await Promise.resolve();
+    editActiveText(pane, "A");
+    external.resolve({ status: "ok", data: "external" });
+    await saving;
+    expect(pane.activeText()).toBe("A");
+    expect(pane.activeConflict()).toBe(true);
+    expect(pane.hotExitSnapshot()?.tabs[0].currentText).toBe("A");
+    await workspace.flushSaves();
+    expect(write).toHaveBeenCalledOnce();
+    workspace.destroy();
+  });
+
+  it("persists an undo to the original text while the previous write is pending", async () => {
+    const first = deferred<{ status: "ok"; data: true }>();
+    const writes: string[] = [];
+    const pane = createEditorPane({
+      id: "pane-1", host: document.createElement("div"), editorMode: "source",
+      readFile: async () => ({ status: "ok", data: "original" }),
+      writeFileIfUnchanged: async (_path, _expected, text) => {
+        writes.push(text);
+        if (writes.length === 1) return first.promise;
+        return { status: "ok", data: true };
+      },
+      onActiveChange: vi.fn(), onDirtyChange: vi.fn(), onRequestSaveSettings: vi.fn(),
+    });
+    await pane.openPath("/w/a.md");
+    editActiveText(pane, "in-flight");
+    const saving = pane.saveActive();
+    editActiveText(pane, "original");
+    const snapshot = pane.hotExitSnapshot();
+    first.resolve({ status: "ok", data: true });
+    await saving;
+    await pane.flushSaves();
+    expect(writes).toEqual(["in-flight", "original"]);
+    expect(snapshot?.tabs[0].currentText).toBe("original");
+    expect(pane.activeDirty()).toBe(false);
+    expect(pane.hotExitSnapshot()).toBeNull();
+    pane.destroy();
+  });
+
   it("autosaves the tab that changed after switching away", async () => {
     const host = document.createElement("div");
-    const writeFile = vi.fn(async () => ({ status: "ok" as const, data: null }));
+    const writeFileIfUnchanged = vi.fn(async () => ({ status: "ok" as const, data: true }));
     const pane = createEditorPane({
       id: "pane-1",
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -489,8 +790,8 @@ describe("editor pane", () => {
     await vi.advanceTimersByTimeAsync(800);
     await Promise.resolve();
 
-    expect(writeFile).toHaveBeenCalledTimes(1);
-    expect(writeFile).toHaveBeenCalledWith("/w/a.md", "# A autosaved");
+    expect(writeFileIfUnchanged).toHaveBeenCalledTimes(1);
+    expect(writeFileIfUnchanged).toHaveBeenCalledWith("/w/a.md", "# /w/a.md", "# A autosaved");
     expect(pane.activePath()).toBe("/w/b.md");
 
     clickTab(host, 0);
@@ -501,13 +802,13 @@ describe("editor pane", () => {
 
   it("does not write clean tabs on save", async () => {
     const host = document.createElement("div");
-    const writeFile = vi.fn(async () => ({ status: "ok" as const, data: null }));
+    const writeFileIfUnchanged = vi.fn(async () => ({ status: "ok" as const, data: true }));
     const pane = createEditorPane({
       id: "pane-1",
       host,
       editorMode: "source",
       readFile: vi.fn(async () => ({ status: "ok" as const, data: "# Clean" })),
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -516,7 +817,7 @@ describe("editor pane", () => {
     await pane.openPath("/w/a.md");
     await pane.saveActive();
 
-    expect(writeFile).not.toHaveBeenCalled();
+    expect(writeFileIfUnchanged).not.toHaveBeenCalled();
 
     pane.destroy();
   });
@@ -528,7 +829,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -564,7 +865,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -588,7 +889,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async () => ({ status: "ok" as const, data: "" })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -614,7 +915,7 @@ describe("editor pane", () => {
       readFile: vi.fn(async (path: string) => files.has(path)
         ? ({ status: "ok" as const, data: files.get(path)! })
         : ({ status: "error" as const, error: "missing" })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -641,13 +942,13 @@ describe("editor pane", () => {
 
   it("saves an untitled active tab to a chosen path", async () => {
     const host = document.createElement("div");
-    const writeFile = vi.fn(async () => ({ status: "ok" as const, data: null }));
+    const writeFileIfUnchanged = vi.fn(async () => ({ status: "ok" as const, data: true }));
     const pane = createEditorPane({
       id: "pane-1",
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -656,7 +957,7 @@ describe("editor pane", () => {
     editActiveText(pane, "# Draft");
     await expect(pane.saveActiveAs("/w/draft.md")).resolves.toEqual({ status: "ok", data: null });
 
-    expect(writeFile).toHaveBeenCalledWith("/w/draft.md", "# Draft");
+    expect(writeFileIfUnchanged).toHaveBeenCalledWith("/w/draft.md", null, "# Draft");
     expect(pane.activePath()).toBe("/w/draft.md");
     expect(pane.activeDirty()).toBe(false);
     expect(pane.tabsSnapshot()).toEqual({ openTabs: ["/w/draft.md"], activePath: "/w/draft.md" });
@@ -666,14 +967,14 @@ describe("editor pane", () => {
 
   it("keeps save-as completion bound to the captured tab after switching tabs", async () => {
     const host = document.createElement("div");
-    const pendingWrite = deferred<{ status: "ok"; data: null }>();
-    const writeFile = vi.fn(() => pendingWrite.promise);
+    const pendingWrite = deferred<{ status: "ok"; data: true }>();
+    const writeFileIfUnchanged = vi.fn(() => pendingWrite.promise);
     const pane = createEditorPane({
       id: "pane-1",
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -684,10 +985,10 @@ describe("editor pane", () => {
     pane.newDoc();
     editActiveText(pane, "# Other");
 
-    pendingWrite.resolve({ status: "ok", data: null });
+    pendingWrite.resolve({ status: "ok", data: true });
     await saveAs;
 
-    expect(writeFile).toHaveBeenCalledWith("/w/draft.md", "# Draft");
+    expect(writeFileIfUnchanged).toHaveBeenCalledWith("/w/draft.md", null, "# Draft");
     expect(pane.activePath()).toBeNull();
     expect(pane.activeText()).toBe("# Other");
 
@@ -701,9 +1002,9 @@ describe("editor pane", () => {
 
   it("queues save-as behind an in-flight autosave for the same tab", async () => {
     const host = document.createElement("div");
-    const autosaveWrite = deferred<{ status: "ok"; data: null }>();
-    const saveAsWrite = deferred<{ status: "ok"; data: null }>();
-    const writeFile = vi.fn((path: string, contents: string) => {
+    const autosaveWrite = deferred<{ status: "ok"; data: true }>();
+    const saveAsWrite = deferred<{ status: "ok"; data: true }>();
+    const writeFileIfUnchanged = vi.fn((path: string, _expected: string | null, contents: string) => {
       if (path === "/w/a.md" && contents === "# Autosave") return autosaveWrite.promise;
       if (path === "/w/b.md" && contents === "# Autosave") return saveAsWrite.promise;
       throw new Error(`Unexpected write: ${path} ${contents}`);
@@ -713,7 +1014,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async () => ({ status: "ok" as const, data: "# Old" })),
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -723,20 +1024,20 @@ describe("editor pane", () => {
     editActiveText(pane, "# Autosave");
 
     await vi.advanceTimersByTimeAsync(800);
-    expect(writeFile).toHaveBeenCalledTimes(1);
-    expect(writeFile).toHaveBeenNthCalledWith(1, "/w/a.md", "# Autosave");
+    expect(writeFileIfUnchanged).toHaveBeenCalledTimes(1);
+    expect(writeFileIfUnchanged).toHaveBeenNthCalledWith(1, "/w/a.md", "# Old", "# Autosave");
 
     const saveAs = pane.saveActiveAs("/w/b.md");
     await Promise.resolve();
-    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(writeFileIfUnchanged).toHaveBeenCalledTimes(1);
 
-    autosaveWrite.resolve({ status: "ok", data: null });
+    autosaveWrite.resolve({ status: "ok", data: true });
     await flushPromises();
 
-    expect(writeFile).toHaveBeenCalledTimes(2);
-    expect(writeFile).toHaveBeenNthCalledWith(2, "/w/b.md", "# Autosave");
+    expect(writeFileIfUnchanged).toHaveBeenCalledTimes(2);
+    expect(writeFileIfUnchanged).toHaveBeenNthCalledWith(2, "/w/b.md", null, "# Autosave");
 
-    saveAsWrite.resolve({ status: "ok", data: null });
+    saveAsWrite.resolve({ status: "ok", data: true });
     await saveAs;
 
     expect(pane.activePath()).toBe("/w/b.md");
@@ -754,7 +1055,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -784,7 +1085,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async () => ({ status: "ok" as const, data: "# Old" })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings,
@@ -813,7 +1114,7 @@ describe("editor pane", () => {
       host,
       editorMode: "source",
       readFile: vi.fn(async () => ({ status: "ok" as const, data: "# Saved" })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -837,13 +1138,13 @@ describe("editor pane", () => {
 
   it("restores an externally conflicted file as untitled without changing disk", async () => {
     const host = document.createElement("div");
-    const writeFile = vi.fn(async () => ({ status: "ok" as const, data: null }));
+    const writeFileIfUnchanged = vi.fn(async () => ({ status: "ok" as const, data: true }));
     const pane = createEditorPane({
       id: "pane-1",
       host,
       editorMode: "source",
       readFile: vi.fn(async () => ({ status: "ok" as const, data: "# External edit" })),
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -864,7 +1165,7 @@ describe("editor pane", () => {
     expect(pane.activePath()).toBeNull();
     expect(pane.activeText()).toBe("# Recovered file");
     expect(pane.activeDirty()).toBe(true);
-    expect(writeFile).not.toHaveBeenCalled();
+    expect(writeFileIfUnchanged).not.toHaveBeenCalled();
 
     pane.destroy();
   });
@@ -872,13 +1173,13 @@ describe("editor pane", () => {
   it("restores an unchanged file in place from one disk-base read", async () => {
     const host = document.createElement("div");
     const readFile = vi.fn(async () => ({ status: "ok" as const, data: "# Saved" }));
-    const writeFile = vi.fn(async () => ({ status: "ok" as const, data: null }));
+    const writeFileIfUnchanged = vi.fn(async () => ({ status: "ok" as const, data: true }));
     const pane = createEditorPane({
       id: "pane-1",
       host,
       editorMode: "source",
       readFile,
-      writeFile,
+      writeFileIfUnchanged,
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),
@@ -898,7 +1199,7 @@ describe("editor pane", () => {
     expect(pane.activePath()).toBe("/w/a.md");
     expect(pane.activeText()).toBe("# Recovered file");
     expect(pane.activeDirty()).toBe(true);
-    expect(writeFile).not.toHaveBeenCalled();
+    expect(writeFileIfUnchanged).not.toHaveBeenCalled();
 
     pane.destroy();
   });
@@ -910,7 +1211,7 @@ describe("editor pane", () => {
       host,
       editorMode: "split",
       readFile: vi.fn(async (path: string) => ({ status: "ok" as const, data: path })),
-      writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+      writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
       onActiveChange: vi.fn(),
       onDirtyChange: vi.fn(),
       onRequestSaveSettings: vi.fn(),

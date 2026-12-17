@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { activePublishingProfile, createProject } from "./project";
 
+const formatProjectCitations = vi.hoisted(() => vi.fn());
 const readFile = vi.hoisted(() => vi.fn());
 const pathExists = vi.hoisted(() => vi.fn());
 const workspaceIndexLinkTargets = vi.hoisted(() => vi.fn());
-vi.mock("../ipc/bindings", () => ({ commands: { readFile, pathExists, workspaceIndexLinkTargets } }));
+vi.mock("../ipc/bindings", () => ({ commands: { formatProjectCitations, readFile, pathExists, workspaceIndexLinkTargets } }));
 
-import { hasFatalProjectDiagnostics, preflightProject } from "./projectPreflight";
+import { buildProjectPublication } from "./projectExport";
+import { hasFatalProjectDiagnostics, inspectProject, preflightProject } from "./projectPreflight";
 
 const files = [
   { path: "a.md", absolutePath: "C:\\book\\a.md" },
@@ -21,6 +23,7 @@ const targets = [
 
 beforeEach(() => {
   readFile.mockReset();
+  formatProjectCitations.mockReset();
   pathExists.mockReset();
   workspaceIndexLinkTargets.mockReset();
   pathExists.mockResolvedValue({ status: "ok", data: true });
@@ -28,6 +31,28 @@ beforeEach(() => {
 });
 
 describe("project preflight", () => {
+  it("uses a single workspace snapshot for nested links, with the inspected headings from each draft", async () => {
+    const selected = [
+      { path: "part/a.md", absolutePath: "/book/part/a.md" },
+      { path: "appendix/notes.md", absolutePath: "/book/appendix/notes.md" },
+    ];
+    workspaceIndexLinkTargets.mockResolvedValue({
+      status: "ok",
+      data: selected.map(({ path, absolutePath }) => ({
+        path: absolutePath, relativePath: path, href: path, name: path, title: path, headings: [],
+      })),
+    });
+    const drafts = new Map([
+      [selected[0].absolutePath, "# Opening\n[Next](../appendix/notes.md?print#new)\n[Same](#opening)"],
+      [selected[1].absolutePath, "# New\n[Back](../part/a.md#opening)\n[Old](../part/a.md#stale)"],
+    ]);
+    const project = createProject("Book", selected.map((file) => file.path));
+    const checked = await inspectProject(project, "/book", selected, drafts);
+    expect(checked.diagnostics).toMatchObject([{ kind: "brokenLink", path: "appendix/notes.md", value: "../part/a.md#stale" }]);
+    expect(workspaceIndexLinkTargets).toHaveBeenCalledExactlyOnceWith("/book", null);
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
   it("reports duplicate, missing, and unreadable project files as deterministic fatal diagnostics", async () => {
     readFile.mockImplementation(async (path: string) => path.endsWith("locked.md")
       ? { status: "error", error: "access denied" }
@@ -219,5 +244,62 @@ describe("project preflight", () => {
       { severity: "error", kind: "unreadableCsl", path: "style.csl", line: null, value: "style.csl" },
       { severity: "error", kind: "duplicateCitationKey", path: "two.bib", line: null, value: "Same" },
     ]);
+  });
+
+  it("uses a single snapshot of unsaved documents, resources and project-wide citation order", async () => {
+    const project = createProject("Book", ["b.md", "a.md"]);
+    project.bibliography = ["refs.bib"];
+    Object.assign(activePublishingProfile(project), { csl: "custom.csl", citationLocale: "fr-FR" });
+    const bib = "@book{Han, title={Title}, year={2025}}";
+    readFile.mockImplementation(async (path: string) => ({
+      status: "ok", data: path.endsWith("refs.bib") ? bib : path.endsWith(".csl") ? "<style/>" : "old",
+    }));
+    const drafts = new Map([
+      ["c:/book/b.md", "# Current\r\n[see @han, pp. 2–4]"],
+      ["c:/book/a.md", "Second [@Han]. Literal [!rune-cite-1]."],
+    ]);
+    formatProjectCitations.mockResolvedValue({ status: "ok", data: {
+      citations: ["(1 et 2–4)", "(ibid.)"],
+      references: [{ key: "Han", html: "<i>Title</i>" }],
+      hangingIndent: true, notes: false,
+    } });
+    const checked = await inspectProject(project, "C:\\book", files, drafts);
+    drafts.set("c:/book/b.md", "after");
+    expect(checked.diagnostics).toEqual([]);
+    expect(formatProjectCitations).toHaveBeenCalledWith("<style/>", "fr-FR", [bib], [
+      [{ key: "Han", page: "2–4", suppressAuthor: false }], [{ key: "Han", suppressAuthor: false }],
+    ]);
+    const { html } = await buildProjectPublication(project, checked.documents, {
+      citationLibrary: checked.library, styledCitations: checked.styledCitations,
+    });
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(html).toContain("Current");
+    expect(html).toContain('see <a href="#rune-reference-Han">(1 et 2–4)</a>');
+    expect(html).toContain('Second <a href="#rune-reference-Han">(ibid.)</a>');
+    expect(html).toContain("Literal [!rune-cite-1]");
+    expect(html).toContain('id="rune-reference-Han"><i>Title</i>');
+    expect(html).not.toContain("@han");
+  });
+
+  it("keeps an empty draft and blocks conflicting versions instead of falling back to disk", async () => {
+    const project = createProject("Book", ["a.md", "b.md"]);
+    const checked = await inspectProject(project, "C:\\book", files,
+      new Map([["c:/book/a.md", ""], ["c:/book/b.md", null]]));
+    expect(checked.documents.map(({ markdown }) => markdown)).toEqual([""]);
+    expect(checked.diagnostics).toEqual([
+      { severity: "error", kind: "conflictingDraft", path: "b.md", line: null, value: "b.md" },
+    ]);
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it("requires successful formatting for a configured locale even without a custom style", async () => {
+    const project = createProject("Book", ["a.md"]);
+    activePublishingProfile(project).citationLocale = "zz-ZZ";
+    readFile.mockResolvedValue({ status: "ok", data: "Text" });
+    formatProjectCitations.mockResolvedValue({ status: "error", error: "Unknown locale" });
+    const checked = await inspectProject(project, "C:\\book", files);
+    expect(formatProjectCitations).toHaveBeenCalledWith(null, "zz-ZZ", [], []);
+    expect(checked.diagnostics).toMatchObject([{ severity: "error", kind: "citationFormatting", value: "Unknown locale" }]);
+    await expect(buildProjectPublication(project, checked.documents)).rejects.toThrow("Citation style");
   });
 });

@@ -29,12 +29,18 @@ export async function runPathChange(
     ...plan.pathChanges.map((change) => change.from),
     ...plan.edits.map((edit) => edit.path),
   ];
-  if (dependencies.dirtyPaths().some((dirty) => affected.some((path) => samePath(path, dirty)))) {
+  const hasDirtyDocument = () => dependencies.dirtyPaths().some((dirty) => affected.some((path) => samePath(path, dirty)));
+  if (hasDirtyDocument()) {
     dependencies.showError(dependencies.dirtyMessage);
     return "blocked";
   }
   if (!(await dependencies.preview(plan))) return "canceled";
 
+  if (!plan.canApply) return "blocked";
+  if (hasDirtyDocument()) {
+    dependencies.showError(dependencies.dirtyMessage);
+    return "blocked";
+  }
   const applied = await dependencies.apply(root, source, destination, plan.planId);
   if (applied.status === "error") {
     dependencies.showError(applied.error);

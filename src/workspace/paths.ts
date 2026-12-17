@@ -8,10 +8,17 @@ export function parentDir(p: string): string | null {
   return p.slice(0, i);
 }
 
-/** Compare absolute paths using Windows semantics only for drive or UNC paths. */
+/** Windows drive·UNC 경로에만 대소문자와 구분자 정규화를 적용. */
+export function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || /^[\\/]{2}/.test(path);
+}
+
+export function pathKey(path: string): string {
+  return isWindowsPath(path)
+    ? path.replace(/\\/g, "/").toLowerCase()
+    : path;
+}
+
 export function samePath(left: string, right: string): boolean {
-  const isWindowsPath = (value: string) => /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}/.test(value);
-  if (!isWindowsPath(left) || !isWindowsPath(right)) return left === right;
-  const normalize = (value: string) => value.replace(/\\/g, "/").toLowerCase();
-  return normalize(left) === normalize(right);
+  return pathKey(left) === pathKey(right);
 }

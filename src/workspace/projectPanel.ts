@@ -27,8 +27,10 @@ export interface ProjectChoice {
   missing: boolean;
 }
 
+export interface ProjectMove { planId: string; source: string; destination: string; }
+
 export interface ProjectPanel {
-  refresh(root: string | null, files: { path: string }[]): Promise<void>;
+  refresh(root: string | null, files: { path: string }[], move?: ProjectMove): Promise<void>;
   focus(): void;
   publishAgain(): Promise<void>;
   relabel(): void;
@@ -42,7 +44,7 @@ export function projectManifestPath(root: string): string {
   return `${root.replace(/[\\/]$/, "")}${separator}.rune-project.json`;
 }
 
-export function projectRelativePath(root: string, absolutePath: string): string {
+function relativePath(root: string, absolutePath: string): string {
   const normalizedRoot = root.replace(/\\/g, "/").replace(/\/$/, "");
   const normalizedPath = absolutePath.replace(/\\/g, "/");
   const windowsPath = /^[A-Za-z]:\//.test(normalizedRoot);
@@ -51,7 +53,28 @@ export function projectRelativePath(root: string, absolutePath: string): string 
   const prefix = `${comparableRoot}/`;
   if (!comparablePath.startsWith(prefix)) throw new Error(`Project file is outside workspace: ${absolutePath}`);
   const relative = normalizedPath.slice(normalizedRoot.length + 1);
-  return normalizeProjectPath(relative);
+  return relative;
+}
+
+export function projectRelativePath(root: string, absolutePath: string): string {
+  return normalizeProjectPath(relativePath(root, absolutePath));
+}
+
+function movePaths(project: RuneProject, root: string, move: ProjectMove): RuneProject {
+  const from = relativePath(root, move.source);
+  const to = relativePath(root, move.destination);
+  const remap = (path: string) => path === from || path.startsWith(from + "/") ? to + path.slice(from.length) : path;
+  return {
+    ...project,
+    files: project.files.map(remap),
+    bibliography: project.bibliography.map(remap),
+    publishing: {
+      ...project.publishing,
+      profiles: project.publishing.profiles.map((profile) => ({
+        ...profile, csl: remap(profile.csl), outputDirectory: remap(profile.outputDirectory),
+      })),
+    },
+  };
 }
 
 export function buildProjectChoices(project: RuneProject, availableFiles: string[]): ProjectChoice[] {
@@ -84,6 +107,7 @@ export function mountProjectPanel(
   let message = "";
   let diagnostics: ProjectDiagnostic[] = [];
   let manifestSource: string | null = null;
+  let lastMoveId: string | undefined;
   let load = 0;
   let operation = 0;
   let titleInput: HTMLInputElement | null = null;
@@ -413,17 +437,45 @@ export function mountProjectPanel(
       draw();
     });
     bibliography.placeholder = "references.bib";
-    host.append(title, labeled(t("project.bibliography"), bibliography), drawProfile(), actions, list, diagnosticList, status);
+    const hint = document.createElement("p");
+    hint.className = "project-publish-hint";
+    hint.textContent = t("project.publishHint");
+    const profile = activePublishingProfile(project);
+    if (project.bibliography.length || profile.csl || profile.citationLocale) {
+      hint.textContent += " " + t("project.citationHint");
+    }
+    host.append(title, labeled(t("project.bibliography"), bibliography), drawProfile(), hint, actions, list, diagnosticList, status);
   };
 
   const panel: ProjectPanel = {
-    async refresh(nextRoot, files) {
-      const request = ++load;
-      if (root === nextRoot && state === "ready" && project) {
-        availableFiles = files.map((file) => projectRelativePath(root!, file.path));
+    async refresh(nextRoot, files, move) {
+      const moved = move && move.planId !== lastMoveId;
+      lastMoveId = move?.planId;
+      if (root && root === nextRoot && state === "ready" && project) {
+        const nextFiles = files.map((file) => projectRelativePath(nextRoot, file.path));
+        if (!moved && availableFiles.length === nextFiles.length && availableFiles.every((file, i) => file === nextFiles[i])) return;
+        availableFiles = nextFiles;
+        if (moved) {
+          clearFeedback();
+          project = movePaths(project, root, move);
+          const previous = manifestSource;
+          if (previous !== null) {
+            const result = await loadProjectManifest(projectManifestPath(root));
+            if (root !== nextRoot || manifestSource !== previous || lastMoveId !== move.planId) return;
+            try {
+              // 화면의 미저장 설정은 유지. 확인한 경로 변경 외에 다른 차이가 있으면 저장 시 충돌 처리.
+              const expected = movePaths(parseProject(previous), root, move);
+              if (result.status === "ok" && result.source !== null
+                  && serializeProject(parseProject(result.source)) === serializeProject(expected)) {
+                manifestSource = result.source;
+              } else message = t("project.manifestConflict");
+            } catch { message = t("project.manifestConflict"); }
+          }
+        }
         draw();
         return;
       }
+      const request = ++load;
       root = nextRoot;
       operation++;
       diagnostics = [];

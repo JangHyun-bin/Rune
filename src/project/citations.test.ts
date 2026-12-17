@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { citationLabel, findCitationGroups, parseBibTeX, referenceText } from "./citations";
+import { citationLabel, citationRequest, findCitationGroups, parseBibTeX, referenceText } from "./citations";
 
 describe("project citations", () => {
   it("parses common BibTeX values without flattening nested braces or Unicode", () => {
@@ -55,5 +55,33 @@ describe("project citations", () => {
         { key: "doe2020", suppressAuthor: true, from: 16, to: 25, line: 1 },
       ],
     }]);
+  });
+
+  it("keeps original CRLF offsets and skips metadata, literal brackets, links and code", () => {
+    const markdown = [
+      "---", "title: [@metadata]", "---", "[example@mail.com] `[@x]` ``[@y] ` test``",
+      "~~~~", "~~~", "[@inside]", "~~~~", "\\[@escaped] [@link](dest) ![@alt](a.png)", "See [@yes, p. 34].",
+    ].join("\r\n");
+    const groups = findCitationGroups(markdown);
+    expect(groups.map(({ from, to }) => markdown.slice(from, to))).toEqual(["[@yes, p. 34]"]);
+    expect(groups[0].line).toBe(10);
+    expect(groups[0].items[0].key).toBe("yes");
+  });
+
+  it("skips indented, quoted and multiline code, math and reference links", () => {
+    const markdown = [
+      "    [@indented]", "", "> ~~~", "> [@fenced]", "> ~~~", "",
+      "``one", "[@code]``", "", "$x + [@inmath]$ [@shown]", "", "[@alias][url]", "[url]: /a",
+    ].join("\n");
+    expect(findCitationGroups(markdown).map((group) => group.items[0].key)).toEqual(["shown"]);
+  });
+
+  it("passes group locators and refuses a suffix that would otherwise be lost", () => {
+    const markdown = "[@a, p. 3; -@b] and [@a, ch. 2]";
+    const [group, unsupported] = findCitationGroups(markdown);
+    expect(citationRequest(markdown, group, new Map())).toEqual([
+      { key: "a", suppressAuthor: false, page: "3" }, { key: "b", suppressAuthor: true },
+    ]);
+    expect(citationRequest(markdown, unsupported, new Map())).toBeNull();
   });
 });

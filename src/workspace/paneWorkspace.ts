@@ -12,6 +12,8 @@ import {
 import type { PaneWorkspaceSnapshot } from "./panePersistence";
 import type { HotExitSnapshot } from "./hotExit";
 import type { PathChangePlan } from "../ipc/bindings";
+import type { ResolvedDropTarget } from "./fileDrop";
+import { pathKey } from "./paths";
 import type { TabDragPayload } from "./tabBar";
 
 export interface PaneWorkspaceOptions {
@@ -20,9 +22,11 @@ export interface PaneWorkspaceOptions {
   extraExtensions?: EditorPaneOptions["extraExtensions"];
   initialSplitRatio?: number;
   readFile: EditorPaneOptions["readFile"];
-  writeFile: EditorPaneOptions["writeFile"];
+  writeFileIfUnchanged: EditorPaneOptions["writeFileIfUnchanged"];
   onActivePaneChange: (paneId: PaneId) => void;
   onActiveDocumentChange: () => void;
+  onTextChange?: EditorPaneOptions["onTextChange"];
+  onSaved?: EditorPaneOptions["onSaved"];
   onRequestSaveSettings: () => void;
   onReadError?: (message: string) => void;
   onSaveError?: (message: string) => void;
@@ -36,7 +40,7 @@ export interface PaneWorkspace {
   activePane(): EditorPane;
   openPathInActivePane(path: string): Promise<boolean>;
   openPathInPane(paneId: PaneId, path: string): Promise<boolean>;
-  closeTabInPane(paneId: PaneId, tabId: string): void;
+  dropTab(payload: TabDragPayload, target: ResolvedDropTarget): Promise<boolean>;
   splitActivePaneAndOpen(
     path: string,
     direction: SplitDirection,
@@ -52,8 +56,11 @@ export interface PaneWorkspace {
   setEditorMode(mode: EditorMode): void;
   refreshWritingModes(): void;
   flushSaves(): Promise<void>;
+  refreshFiles(paths: string[]): Promise<void>;
+  hasOpenPath(path: string): boolean;
   hasDirtyTabs(): boolean;
   dirtyPaths(): string[];
+  drafts(): ReadonlyMap<string, string | null>;
   hotExitSnapshot(workspaceRoot: string | null): HotExitSnapshot | null;
   restoreHotExit(snapshot: HotExitSnapshot): Promise<void>;
   reconcilePathChange(change: Pick<PathChangePlan, "pathChanges" | "edits">): Promise<void>;
@@ -137,7 +144,14 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
       extraExtensions: options.extraExtensions,
       initialSplitRatio: options.initialSplitRatio,
       readFile: options.readFile,
-      writeFile: options.writeFile,
+      writeFileIfUnchanged: options.writeFileIfUnchanged,
+      onTextChange: options.onTextChange,
+      onSaved: (path, text) => {
+        options.onSaved?.(path, text);
+        for (const peer of panes.values()) {
+          if (peer.id !== paneId) peer.observeSave(path, text);
+        }
+      },
       onActiveChange: (id) => {
         if (restoring) return;
         setActivePane(id);
@@ -334,8 +348,35 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
     return true;
   }
 
-  function closeTabInPane(paneId: PaneId, tabId: string): void {
-    assertPane(panes, paneId).closeTab(tabId);
+  async function dropTab(payload: TabDragPayload, target: ResolvedDropTarget): Promise<boolean> {
+    if (!payload.path || target.kind === "none") return false;
+    const source = panes.get(payload.paneId);
+    const destination = panes.get(target.paneId);
+    if (!source || !destination || (source === destination && target.kind !== "pane-edge")) return false;
+
+    const pending = source.pendingSave(payload.tabId);
+    if (pending) await pending;
+    if (panes.get(source.id) !== source || panes.get(destination.id) !== destination) return false;
+
+    const split = target.kind === "pane-edge";
+    const next = split ? createPane(newPaneId(), document.createElement("div")) : destination;
+    // 같은 pane의 마지막 tab을 가장자리로 옮길 때 원래 자리에는 빈 문서를 남김.
+    if (!source.transferTabTo(next, payload, split && source === destination)) {
+      if (split) {
+        next.destroy();
+        panes.delete(next.id);
+      }
+      return false;
+    }
+    if (split) {
+      root = splitPane(root, { sourcePaneId: destination.id, direction: target.direction, side: target.side, newPaneId: next.id });
+      render();
+    }
+    setActivePane(next.id);
+    next.view.focus();
+    options.onActiveDocumentChange();
+    options.onRequestSaveSettings();
+    return true;
   }
 
   async function splitPaneAndOpen(
@@ -380,6 +421,21 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
 
   function hasDirtyTabs(): boolean {
     return [...panes.values()].some((pane) => pane.hasDirtyTabs());
+  }
+
+  // null은 한 원고를 고를 수 없는 상태. 빈 문자열도 저장 전의 유효한 본문.
+  function drafts(): ReadonlyMap<string, string | null> {
+    const result = new Map<string, string | null>();
+    for (const pane of panes.values()) {
+      for (const path of pane.dirtyPaths()) {
+        const tab = pane.fileTab(path)!;
+        const key = pathKey(path);
+        const other = result.get(key);
+        const conflict = tab.externalText !== undefined || (other !== undefined && other !== tab.currentText);
+        result.set(key, conflict ? null : tab.currentText);
+      }
+    }
+    return result;
   }
 
   function dirtyPaths(): string[] {
@@ -500,7 +556,7 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
       return openPathInPane(activePaneId, path);
     },
     openPathInPane,
-    closeTabInPane,
+    dropTab,
     splitActivePaneAndOpen(path, direction, side) {
       return splitPaneAndOpen(activePaneId, path, direction, side);
     },
@@ -509,8 +565,13 @@ export function createPaneWorkspace(options: PaneWorkspaceOptions): PaneWorkspac
     setEditorMode,
     refreshWritingModes,
     flushSaves,
+    async refreshFiles(paths) {
+      await Promise.all([...panes.values()].map((pane) => pane.refreshFiles(paths)));
+    },
+    hasOpenPath: (path) => [...panes.values()].some((pane) => pane.fileTab(path) !== undefined),
     hasDirtyTabs,
     dirtyPaths,
+    drafts,
     hotExitSnapshot,
     restoreHotExit,
     reconcilePathChange,

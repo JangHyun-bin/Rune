@@ -51,35 +51,55 @@ export async function handleNativeFileDrop(args: {
   return result !== false;
 }
 
-/** Dragging an already-open tab onto a pane edge (split) or a different pane's
- * center (move) — mirrors handleNativeFileDrop's shape but for in-app drags,
- * where the payload already carries a real path and a duplicate flag (Ctrl/Cmd
- * held at drag start keeps the source tab instead of closing it). */
-export async function handleInternalTabDrop(args: {
-  payload: TabDragPayload;
-  target: ResolvedDropTarget;
-  openInPane: (paneId: string, path: string) => Promise<boolean | void>;
-  splitInPane: (
-    paneId: string,
-    path: string,
-    direction: SplitDirection,
-    side: "before" | "after",
-  ) => Promise<string | null | boolean | void>;
-  closeTab: (paneId: string, tabId: string) => void;
-}): Promise<boolean> {
-  const { payload, target } = args;
-  if (!payload.path) return false;
+type DragPoint = Pick<MouseEvent, "clientX" | "clientY">;
 
-  if (target.kind === "pane-edge") {
-    const result = await args.splitInPane(target.paneId, payload.path, target.direction, target.side);
-    if (result === false || result === null) return false;
-  } else if (target.kind === "pane-center" && target.paneId !== payload.paneId) {
-    const result = await args.openInPane(target.paneId, payload.path);
-    if (result === false) return false;
-  } else {
-    return false;
+export function createTabDrag(options: {
+  resolve: (point: { x: number; y: number }, previous: ResolvedDropTarget | null) => ResolvedDropTarget;
+  preview: (target: ResolvedDropTarget) => void;
+  hide: () => void;
+  drop: (payload: TabDragPayload, target: ResolvedDropTarget) => Promise<boolean>;
+}) {
+  let source: TabDragPayload | null = null;
+  let previous: ResolvedDropTarget | null = null;
+  let sawPrimaryButton = false;
+
+  function cancel(): void {
+    if (source) options.hide();
+    source = null;
+    previous = null;
+    sawPrimaryButton = false;
   }
 
-  if (!payload.duplicate) args.closeTab(payload.paneId, payload.tabId);
-  return true;
+  function targetAt(event: DragPoint): ResolvedDropTarget {
+    const target = options.resolve({ x: event.clientX, y: event.clientY }, previous);
+    if (target.kind !== "pane-edge" && target.paneId === source?.paneId) return { kind: "none", paneId: null };
+    return target;
+  }
+
+  return {
+    start(payload: TabDragPayload) {
+      cancel();
+      if (payload.path) source = payload;
+    },
+    move(event: DragPoint & { buttons?: number }) {
+      if (!source) return;
+      // AppKit에서 전달한 drag도 WKWebView가 처음부터 buttons=0으로 보고할 수 있음.
+      if (event.buttons !== undefined) {
+        if (event.buttons & 1) sawPrimaryButton = true;
+        else if (sawPrimaryButton || event.buttons !== 0) { cancel(); return; }
+      }
+      if (!previous && Math.hypot(event.clientX - source.startX, event.clientY - source.startY) < 6) return;
+      previous = targetAt(event);
+      options.preview(previous);
+    },
+    async end(event: DragPoint & Pick<MouseEvent, "ctrlKey" | "metaKey">): Promise<boolean> {
+      if (!source || !previous) { cancel(); return false; }
+      const payload = { ...source, duplicate: event.ctrlKey || event.metaKey };
+      // mouseup까지 마지막 overlay의 경계 여유를 적용한 다음 drag 종료.
+      const target = targetAt(event);
+      cancel();
+      return target.kind !== "none" && options.drop(payload, target);
+    },
+    cancel,
+  };
 }

@@ -1,12 +1,20 @@
-import { buildHtmlDocument, type HtmlDocumentOptions } from "../export/exportDoc";
+import {
+  absoluteSibling, createPublicationAssets, escapeAttribute, hrefParts, isWithinRoot, materializeProjectHtmlForOutput,
+  type ProjectPublication,
+} from "../export/publicationAssets";
+export { materializeProjectHtml, materializeProjectHtmlForOutput, type ProjectPublication, type ProjectAsset } from "../export/publicationAssets";
+import { buildHtmlDocument, documentLanguage, type HtmlDocumentOptions } from "../export/exportDoc";
 import { renderBody } from "../export/render";
 import { markdownHeadingSlug } from "../editor/markdownLinks";
 import { parseHeadings } from "../editor/outline";
-import type { ProjectOutputFormat, RuneProject } from "./project";
+import type { CitationOutput } from "../ipc/bindings";
+import { activePublishingProfile, type ProjectOutputFormat, type RuneProject } from "./project";
 import {
   citationReferenceId,
+  findCitationGroups,
   referenceText,
-  renderCitationMarkdown,
+  citationLabel,
+  type CitationGroup,
   type CitationEntry,
   type CitationLibrary,
 } from "./citations";
@@ -17,22 +25,12 @@ export interface ProjectDocument {
   markdown: string;
 }
 
-export interface ProjectAsset {
-  token: string;
-  sourcePath: string;
-  relativePath: string;
-}
-
-export interface ProjectPublication {
-  html: string;
-  assets: ProjectAsset[];
-}
-
 export interface ProjectExportOptions extends HtmlDocumentOptions {
   tableOfContents?: boolean;
   tableOfContentsDepth?: number;
   workspaceRoot?: string;
   citationLibrary?: CitationLibrary;
+  styledCitations?: CitationOutput;
 }
 
 export function projectOutputPath(
@@ -60,16 +58,6 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[character] as string);
 }
 
-function escapeAttribute(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[character] as string);
-}
-
 function pathKey(path: string, windows: boolean): string {
   const normalized = path.replace(/\\/g, "/");
   return windows ? normalized.toLocaleLowerCase() : normalized;
@@ -89,69 +77,8 @@ function normalizeRelativePath(sourcePath: string, targetPath: string): string |
   return parts.join("/");
 }
 
-const assetSuffixToken = "__RUNE_PROJECT_ASSET_SUFFIX__";
-
-function hrefParts(href: string): { path: string; fragment: string; suffix: string } | null {
-  if (/^[A-Za-z]:[\\/]/.test(href) || href.startsWith("/") || href.startsWith("\\")) return null;
-  if (/^[A-Za-z][A-Za-z\d+.-]*:/.test(href) || href.startsWith("//")) return null;
-  const hash = href.indexOf("#");
-  const beforeFragment = hash < 0 ? href : href.slice(0, hash);
-  const query = beforeFragment.indexOf("?");
-  try {
-    return {
-      path: decodeURIComponent(query < 0 ? beforeFragment : beforeFragment.slice(0, query)),
-      fragment: decodeURIComponent(hash < 0 ? "" : href.slice(hash + 1)),
-      suffix: href.slice(query < 0 ? (hash < 0 ? href.length : hash) : query),
-    };
-  } catch {
-    return null;
-  }
-}
-
 function isMarkdownPath(path: string): boolean {
   return path === "" || /\.(md|markdown)$/i.test(path);
-}
-
-function safeAssetName(path: string): string {
-  const name = path.replace(/\\/g, "/").split("/").pop() ?? "asset";
-  return name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/[. ]+$/g, "") || "asset";
-}
-
-function absoluteSibling(sourcePath: string, relativePath: string): string | null {
-  const windows = /^[A-Za-z]:[\\/]/.test(sourcePath);
-  const separator = windows ? "\\" : "/";
-  const normalized = sourcePath.replace(/\\/g, "/");
-  const prefix = windows ? normalized.slice(0, 3) : "/";
-  const base = normalized.slice(prefix.length).split("/").slice(0, -1);
-  for (const part of relativePath.replace(/\\/g, "/").split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (base.length === 0) return null;
-      base.pop();
-    } else {
-      base.push(part);
-    }
-  }
-  return windows ? `${prefix.replace("/", "\\")}${base.join(separator)}` : `${prefix}${base.join(separator)}`;
-}
-
-function isWithinRoot(path: string, root: string | undefined, windows: boolean): boolean {
-  if (!root) return true;
-  const normalizedRoot = root.replace(/\\/g, "/").replace(/\/$/, "");
-  const normalizedPath = path.replace(/\\/g, "/");
-  const comparableRoot = windows ? normalizedRoot.toLocaleLowerCase() : normalizedRoot;
-  const comparablePath = windows ? normalizedPath.toLocaleLowerCase() : normalizedPath;
-  return comparablePath === comparableRoot || comparablePath.startsWith(`${comparableRoot}/`);
-}
-
-function encodedRelativeUrl(path: string): string {
-  return path.split("/").map((part) => encodeURIComponent(part)).join("/");
-}
-
-function outputAssetRoot(outputPath: string): string {
-  const name = outputPath.replace(/\\/g, "/").split("/").pop() ?? "publication.html";
-  const stem = name.replace(/\.[^.]*$/, "") || "publication";
-  return `${stem}.assets`;
 }
 
 function headingLinks(context: DocumentContext, depth: number): { level: number; text: string; id: string }[] {
@@ -187,6 +114,71 @@ function buildReferences(entries: CitationEntry[]): string {
   return `<section class="project-references" role="doc-bibliography"><h2>References</h2><ol>${items}</ol></section>`;
 }
 
+function citationRenderer(library?: CitationLibrary, output?: CitationOutput) {
+  const entries = new Map(library?.entries.map((entry) => [entry.key.toLocaleLowerCase(), entry]));
+  const cited = new Map<string, CitationEntry>();
+  const keys = new Map(output?.references.map(({ key }) => [key.toLocaleLowerCase(), key]));
+  function builtIn(markdown: string, group: CitationGroup): string {
+    let result = "(";
+    let cursor = group.from + 1;
+    for (const item of group.items) {
+      const key = item.key.toLocaleLowerCase();
+      const entry = entries.get(key);
+      result += escapeHtml(markdown.slice(cursor, item.from));
+      if (entry) {
+        cited.set(key, entry);
+        const label = item.suppressAuthor ? entry.fields.year || citationLabel(entry) : citationLabel(entry);
+        result += `<a href="#${citationReferenceId(entry.key)}">${escapeHtml(label)}</a>`;
+      } else result += `[@${escapeHtml(item.key)}]`;
+      cursor = item.to;
+    }
+    return result + escapeHtml(markdown.slice(cursor, group.to - 1)) + ")";
+  }
+
+  const notes: string[] = [];
+  let index = 0;
+  return {
+    document(markdown: string) {
+      const citationHtml = new Map<string, { html: string; source: string }>();
+      let result = "";
+      let cursor = 0;
+      let marker = 0;
+      for (const group of findCitationGroups(markdown)) {
+        let html: string;
+        if (!output) html = builtIn(markdown, group);
+        else {
+          const citation = output.citations[index++];
+          if (citation === undefined) throw new Error("Missing formatted citation");
+          const key = group.items.length === 1 ? keys.get(group.items[0].key.toLocaleLowerCase()) : undefined;
+          const prefix = escapeHtml(markdown.slice(group.from + 1, group.items[0].from));
+          const linked = key ? `<a href="#${citationReferenceId(key)}">${citation}</a>` : citation;
+          html = prefix + linked;
+          if (output.notes) {
+            notes.push(`<li id="rune-note-${index}">${html}</li>`);
+            html = `<sup><a role="doc-noteref" href="#rune-note-${index}">${index}</a></sup>`;
+          }
+        }
+        let token: string;
+        do token = `[!rune-cite-${++marker}]`; while (markdown.includes(token));
+        citationHtml.set(token, { html, source: markdown.slice(group.from, group.to) });
+        result += markdown.slice(cursor, group.from) + token;
+        cursor = group.to;
+      }
+      return { markdown: result + markdown.slice(cursor), citationHtml };
+    },
+    endMatter() {
+      if (!output) return buildReferences([...cited.values()]);
+      if (index !== output.citations.length) throw new Error("Unexpected formatted citation");
+      const endnotes = notes.length ? `<section role="doc-endnotes"><ol>${notes.join("\n")}</ol></section>` : "";
+      if (!output.references.length) return endnotes;
+      const items = output.references.map(({ key, html }) =>
+        `<div id="${citationReferenceId(key)}">${html}</div>`).join("\n");
+      const indent = output.hangingIndent ? " hanging-indent" : "";
+      return `${endnotes}<section class="project-references${indent}" role="doc-bibliography"><h2>References</h2>${items}</section>`;
+    },
+  };
+}
+
 export async function buildProjectPublication(
   project: RuneProject,
   documents: ProjectDocument[],
@@ -205,12 +197,16 @@ export async function buildProjectPublication(
   });
   const exactContexts = new Map(contexts.map((context) => [pathKey(context.document.path, false), context]));
   const windowsContexts = new Map(contexts.map((context) => [pathKey(context.document.path, true), context]));
-  const assets: ProjectAsset[] = [];
-  const assetBySource = new Map<string, ProjectAsset>();
-  const cited: CitationEntry[] = [];
-  const citedKeys = new Set<string>();
+  const { assets, collect } = createPublicationAssets();
 
+  const profile = activePublishingProfile(project);
+  if ((profile.csl || profile.citationLocale) && !options.styledCitations) {
+    throw new Error("Citation style has not been processed");
+  }
+  const citations = options.citationLibrary || options.styledCitations
+    ? citationRenderer(options.citationLibrary, options.styledCitations) : undefined;
   const sections: string[] = [];
+  let language = options.language;
   for (const context of contexts) {
     const windows = /^[A-Za-z]:[\\/]/.test(context.document.absolutePath ?? "");
     const rewriteHref = (href: string, kind: "link" | "image"): string => {
@@ -229,62 +225,28 @@ export async function buildProjectPublication(
       if (!parts.path || !context.document.absolutePath) return href;
       const sourcePath = absoluteSibling(context.document.absolutePath, parts.path);
       if (!sourcePath || !isWithinRoot(sourcePath, options.workspaceRoot, windows)) return href;
-      const key = pathKey(sourcePath, windows);
-      let asset = assetBySource.get(key);
-      if (!asset) {
-        asset = {
-          token: `__RUNE_PROJECT_ASSET_${String(assets.length + 1).padStart(4, "0")}__`,
-          sourcePath,
-          relativePath: `doc-${context.index + 1}/asset-${assets.length + 1}-${safeAssetName(parts.path)}`,
-        };
-        assetBySource.set(key, asset);
-        assets.push(asset);
-      }
-      return `${asset.token}${assetSuffixToken}${parts.suffix}`;
+      return collect(sourcePath, parts.suffix, context.index);
     };
-    const citations = options.citationLibrary
-      ? renderCitationMarkdown(context.document.markdown, options.citationLibrary.entries)
-      : { markdown: context.document.markdown, cited: [] };
-    for (const entry of citations.cited) {
-      const key = entry.key.toLocaleLowerCase();
-      if (!citedKeys.has(key)) {
-        citedKeys.add(key);
-        cited.push(entry);
-      }
-    }
-    const body = await renderBody(citations.markdown, { idPrefix: context.idPrefix, rewriteHref });
-    sections.push(`<section id="${context.sectionId}" class="project-document" data-project-file="${escapeAttribute(context.document.path)}">${body}</section>`);
+    const formatted = citations?.document(context.document.markdown);
+    const body = await renderBody(formatted?.markdown ?? context.document.markdown, {
+      idPrefix: context.idPrefix, rewriteHref, citationHtml: formatted?.citationHtml,
+    });
+    const lang = documentLanguage(context.document.markdown);
+    language ??= lang;
+    const langAttribute = lang ? ` lang="${lang}"` : "";
+    sections.push(`<section id="${context.sectionId}" class="project-document" data-project-file="${escapeAttribute(context.document.path)}"${langAttribute}>${body}</section>`);
   }
 
   const tocDepth = Math.max(1, Math.min(6, Math.trunc(options.tableOfContentsDepth ?? 3)));
   const toc = options.tableOfContents ? buildTableOfContents(contexts, tocDepth) : "";
   const title = `<header class="project-title"><h1>${escapeHtml(project.title)}</h1></header>`;
   return {
-    html: buildHtmlDocument(project.title, `${title}${toc}${sections.join("\n")}${buildReferences(cited)}`, options),
+    html: buildHtmlDocument(project.title, `${title}${toc}${sections.join("\n")}${citations?.endMatter() ?? ""}`, { ...options, language }),
     assets,
   };
 }
 
-export function materializeProjectHtml(
-  publication: ProjectPublication,
-  assetUrl: (asset: ProjectAsset) => string,
-): string {
-  let html = publication.html;
-  for (const asset of publication.assets) {
-    const url = escapeAttribute(assetUrl(asset));
-    for (const attribute of ["src", "href"]) {
-      html = html.split(`${attribute}="${asset.token}${assetSuffixToken}`).join(`${attribute}="${url}`);
-    }
-  }
-  return html;
-}
-
-export function materializeProjectHtmlForOutput(publication: ProjectPublication, outputPath: string): string {
-  const root = encodeURIComponent(outputAssetRoot(outputPath));
-  return materializeProjectHtml(publication, (asset) => `${root}/${encodedRelativeUrl(asset.relativePath)}`);
-}
-
 export async function buildProjectHtml(project: RuneProject, documents: ProjectDocument[]): Promise<string> {
   const publication = await buildProjectPublication(project, documents);
-  return materializeProjectHtml(publication, (asset) => `project.assets/${encodedRelativeUrl(asset.relativePath)}`);
+  return materializeProjectHtmlForOutput(publication, "project.html");
 }

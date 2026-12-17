@@ -30,6 +30,25 @@ describe("Markdown link resolution", () => {
     });
   });
 
+  it("resolves queries and mixed case on Windows in links, diagnostics and heading completion", () => {
+    const href = "../GUIDE.MD?from=notes#getting-started";
+    expect(resolveMarkdownHref(href, targets)).toMatchObject({ kind: "resolved", line: 8 });
+    expect(markdownLinkDiagnostics(`[Guide](${href}) [Lost](missing.md?v=1)`, targets, null))
+      .toMatchObject([{ kind: "missing", href: "missing.md?v=1" }]);
+    const text = "[Guide](../GUIDE.MD?from=notes#";
+    expect(markdownLinkCompletions(text, text.length, targets, null)?.options)
+      .toMatchObject([{ apply: "getting-started" }]);
+    expect(resolveMarkdownHref("?v=2#draft", targets, "c:/WORK/guide.md", "# Draft"))
+      .toMatchObject({ kind: "resolved", line: 1 });
+  });
+
+  it("keeps POSIX targets case sensitive and decodes a literal question mark after removing the query", () => {
+    const posix = [{ ...targets[0], path: "/w/guide?.md", href: "../guide?.md" }];
+    expect(markdownLinkCompletions("[a](", 4, posix, null)?.options[0].apply).toBe("../guide%3F.md");
+    expect(resolveMarkdownHref("../GUIDE%3F.md?v=1", posix)).toEqual({ kind: "missing" });
+    expect(resolveMarkdownHref("../guide%3F.md?v=1", posix)).toMatchObject({ kind: "resolved" });
+  });
+
   it("ignores web, mail, and in-page external links", () => {
     expect(resolveMarkdownHref("https://example.com/guide.md", targets)).toEqual({ kind: "ignored" });
     expect(resolveMarkdownHref("mailto:author@example.com", targets)).toEqual({ kind: "ignored" });

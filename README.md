@@ -43,10 +43,20 @@ Rune is a cross-platform markdown writer that formats **as you type** — code, 
 - 🧩 **Multi-tab** — Chrome-like tabs; each keeps its own content, cursor, and undo history
 - 🪟 **Dockable Views (v1.0.1 preview)** — native tear-off and exact-target re-docking are behind `VITE_NATIVE_DOCKING=1` until the remaining Linux desktop release gate passes; menu actions remain available as fallbacks
 - ⌘ **Command palette** (Ctrl/Cmd-K) **· full-text search · external-change watch**
-- 📤 **Export** — self-contained HTML/PDF, plus DOCX/EPUB with an installed [Pandoc](https://pandoc.org/)
+- 📤 **Export** — HTML with local images, PDF via Print, plus DOCX/EPUB with an installed [Pandoc](https://pandoc.org/)
 - 🌐 **Four languages** — English · 한국어 · 日本語 · 简体中文
 - 🌗 **Light & dark** — a calm, minimal theme
 - ⚡ **Fast & small** — Rust core, native webview
+
+## Saving, moving tabs and publishing
+
+The following behavior applies to the current source tree. The installers below are for the earlier v1.0.3 release.
+
+- **Saving** compares the file with the version the tab last read or saved. If another editor or pane changed it, choose **Load disk version** to use the disk copy or **Save my version** to replace the version Rune detected. Save As keeps your draft in a different file.
+- **Moving tabs** preserves edits, selection and undo history. Drag a file tab to another pane to move it, or to an edge to split. Moving the only tab to its own edge leaves a blank tab in the original pane. Hold Ctrl or Cmd at release to copy. Escape cancels the drag.
+- **Project** checks the current drafts in every pane, including inactive tabs. Preview and Publish each check the project and use the same text and bibliography that passed that check. Conflicting drafts block publication. Check again after resolving them.
+- **Citations** use the built-in author and year format by default. For CSL, choose an independent style file and BibTeX sources inside the workspace. Setting only a citation locale selects bundled APA. Rune formats the project offline with Hayagriva. Use bracketed citations such as `[@han2025, p. 42]` or `[@lee2024; @han2025]`. A year-only citation such as `[-@han2025]` cannot include a page locator in CSL mode.
+- **HTML** uses a valid front matter `lang` when available and falls back to the UI language. Keep the adjacent `<name>.assets/` directory with the HTML when sharing local images. Remote images still require a network connection. A single document can copy images from its workspace, or from its own directory and subdirectories when opened separately. Ordinary document links still point to their original files.
 
 ## Download
 

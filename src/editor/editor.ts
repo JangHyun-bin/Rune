@@ -1,5 +1,5 @@
 import "../theme/fonts";
-import { EditorState, type Extension } from "@codemirror/state";
+import { EditorState, Facet, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView, keymap, drawSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -21,6 +21,13 @@ import { markdownShortcutKeymap } from "./markdownCommands";
 export type EditorMode = "preview" | "source" | "split";
 export type EditorDocPathProvider = ImagePasteContext["getDocPath"];
 
+// CodeMirror의 위치는 LF 기준. 저장할 문자열에만 원고의 줄바꿈을 적용.
+const lineEnding = Facet.define<string, string>({ combine: (values) => values[0] ?? "\n" });
+
+export function editorFileText(state: EditorState): string {
+  return state.doc.sliceString(0, undefined, state.facet(lineEnding));
+}
+
 function modeExtensions(mode: EditorMode, getDocPath: EditorDocPathProvider): Extension[] {
   if (mode === "source" || mode === "split") return [];
   return [
@@ -33,32 +40,35 @@ function modeExtensions(mode: EditorMode, getDocPath: EditorDocPathProvider): Ex
 
 /** 탭별 EditorState를 만든다. 내용이 바뀌면 onChange(text)를 호출한다. extraExtensions로 추가 확장 주입 가능. */
 export function editorState(
-  doc: string,
+  doc: string | EditorState,
   onChange: (text: string) => void,
   extraExtensions: Extension[] = [],
   mode: EditorMode = "preview",
   getDocPath: EditorDocPathProvider = defaultGetDocPath,
 ): EditorState {
   const imagePasteExtension = imagePasteFor({ getDocPath });
-  return EditorState.create({
-    doc,
-    extensions: [
-      history(),
-      drawSelection(),
-      markdownShortcutKeymap(),
-      keymap.of([...defaultKeymap, ...historyKeymap]),
-      markdown({ base: markdownLanguage, codeLanguages: languages }),
-      editorTheme(),
-      EditorView.lineWrapping,
-      syntaxHighlighting(codeHighlightStyle),
-      ...modeExtensions(mode, getDocPath),
-      imagePasteExtension,
-      EditorView.updateListener.of((u) => {
-        if (u.docChanged) onChange(u.state.doc.toString());
-      }),
-      ...extraExtensions,
-    ],
-  });
+  const separator = typeof doc === "string" ? doc.match(/\r\n?|\n/)?.[0] ?? "\n" : doc.facet(lineEnding);
+  const extensions: Extension[] = [
+    lineEnding.of(separator),
+    history(),
+    drawSelection(),
+    markdownShortcutKeymap(),
+    keymap.of([...defaultKeymap, ...historyKeymap]),
+    markdown({ base: markdownLanguage, codeLanguages: languages }),
+    editorTheme(),
+    EditorView.lineWrapping,
+    syntaxHighlighting(codeHighlightStyle),
+    ...modeExtensions(mode, getDocPath),
+    imagePasteExtension,
+    EditorView.updateListener.of((u) => {
+      if (u.docChanged) onChange(editorFileText(u.state));
+    }),
+    ...extraExtensions,
+  ];
+  // pane·mode가 바뀌어도 기존 selection과 history를 유지하고 listener만 새 pane에 연결.
+  return typeof doc === "string"
+    ? EditorState.create({ doc, extensions })
+    : doc.update({ effects: StateEffect.reconfigure.of(extensions) }).state;
 }
 
 /** EditorState를 parent에 마운트한 EditorView를 만든다. */

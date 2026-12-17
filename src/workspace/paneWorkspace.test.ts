@@ -250,7 +250,7 @@ function makeWorkspace(overrides: WorkspaceOverrides = {}) {
     host,
     editorMode: "source",
     readFile: overrides.readFile ?? vi.fn(async (path: string) => ({ status: "ok" as const, data: `# ${path}` })),
-    writeFile: vi.fn(async () => ({ status: "ok" as const, data: null })),
+    writeFileIfUnchanged: vi.fn(async () => ({ status: "ok" as const, data: true })),
     onActivePaneChange,
     onActiveDocumentChange,
     onRequestSaveSettings,

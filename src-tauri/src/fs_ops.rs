@@ -9,53 +9,65 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("read failed '{}': {e}", path.display()))
 }
 
-/// 원자적 쓰기: 같은 디렉토리에 temp로 쓰고 fsync 후 rename.
-/// 쓰기/동기화가 실패하면 temp 파일을 best-effort로 정리한다.
-pub fn write_text_file_atomic(path: &Path, contents: &str) -> Result<(), String> {
-    let tmp = temp_sibling(path)?;
-    let write_result = (|| -> Result<(), String> {
-        let mut f = fs::File::create(&tmp)
-            .map_err(|e| format!("create temp failed '{}': {e}", tmp.display()))?;
-        f.write_all(contents.as_bytes())
-            .map_err(|e| format!("write temp failed '{}': {e}", tmp.display()))?;
-        f.sync_all()
-            .map_err(|e| format!("sync failed '{}': {e}", tmp.display()))?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&tmp); // best-effort cleanup; ignore secondary error
+// Rune 내부에서 원문 비교와 교체 사이에 다른 저장이 끼어들지 않도록 묶음.
+// 임시 file 쓰기와 fsync는 lock 밖에서 수행. 다른 process의 쓰기는 통제할 수 없음.
+static COMMIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn stage_bytes(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
+    let parent = path.parent().ok_or_else(|| format!("invalid path: {}", path.display()))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".rune-")
+        .tempfile_in(parent)
+        .map_err(|e| format!("create temp failed '{}': {e}", path.display()))?;
+    temp.write_all(bytes)
+        .map_err(|e| format!("write temp failed '{}': {e}", path.display()))?;
+    if let Ok(metadata) = fs::metadata(path) {
+        if metadata.is_file() {
+            temp.as_file().set_permissions(metadata.permissions())
+                .map_err(|e| format!("set permissions failed '{}': {e}", path.display()))?;
+        }
     }
-    write_result?;
-    fs::rename(&tmp, path)
-        .map_err(|e| format!("rename failed '{}' -> '{}': {e}", tmp.display(), path.display()))
+    temp.as_file().sync_all()
+        .map_err(|e| format!("sync failed '{}': {e}", path.display()))?;
+    Ok(temp)
 }
 
-/// 현재 UTF-8 내용이 기대한 스냅샷과 같을 때만 원자적으로 저장한다.
+fn commit_temp(path: &Path, temp: tempfile::NamedTempFile) -> Result<(), String> {
+    temp.persist(path)
+        .map(|_| ())
+        .map_err(|e| format!("rename failed '{}': {}", path.display(), e.error))
+}
+
+pub fn write_text_file_atomic(path: &Path, contents: &str) -> Result<(), String> {
+    write_bytes_atomic(path, contents.as_bytes())
+}
+
 pub fn write_text_file_if_unchanged(
     path: &Path,
     expected_contents: Option<&str>,
     contents: &str,
 ) -> Result<bool, String> {
-    let current = match fs::read_to_string(path) {
-        Ok(value) => Some(value),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(format!("read failed '{}': {error}", path.display())),
+    let temp = stage_bytes(path, contents.as_bytes())?;
+    let _guard = COMMIT_LOCK.lock().map_err(|e| e.to_string())?;
+    let Some(expected) = expected_contents else {
+        return match temp.persist_noclobber(path) {
+            Ok(_) => Ok(true),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(format!("create failed '{}': {}", path.display(), e.error)),
+        };
     };
-    if current.as_deref() != expected_contents {
-        return Ok(false);
+    match fs::read_to_string(path) {
+        Ok(current) if current == expected => commit_temp(path, temp).map(|_| true),
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("read failed '{}': {error}", path.display())),
     }
-    write_text_file_atomic(path, contents)?;
-    Ok(true)
 }
 
 fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = temp_sibling(path)?;
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| format!("create temp failed '{}': {e}", tmp.display()))?;
-        f.write_all(bytes).map_err(|e| format!("write temp failed '{}': {e}", tmp.display()))?;
-        f.sync_all().map_err(|e| format!("sync failed '{}': {e}", tmp.display()))?;
-    }
-    fs::rename(&tmp, path).map_err(|e| format!("rename failed: {e}"))
+    let temp = stage_bytes(path, bytes)?;
+    let _guard = COMMIT_LOCK.lock().map_err(|e| e.to_string())?;
+    commit_temp(path, temp)
 }
 
 #[derive(Deserialize, Debug)]
@@ -106,7 +118,7 @@ pub(crate) fn validate_publish_output(
     if !canonical_existing_parent.starts_with(&canonical_root) {
         return Err(format!("publish path is outside workspace: {}", path.display()));
     }
-    if path.exists() {
+    if path.exists() || path.is_symlink() {
         let metadata = fs::symlink_metadata(path)
             .map_err(|error| format!("inspect publish output failed '{}': {error}", path.display()))?;
         if metadata.file_type().is_symlink() {
@@ -139,23 +151,61 @@ pub fn publish_html(
     protected_paths: &[String],
 ) -> Result<(), String> {
     let canonical_root = validate_publish_output(root, path, &["html"], protected_paths)?;
+    publish_html_bundle(&canonical_root, path, contents, assets, protected_paths)
+}
+
+pub fn publish_document_html(
+    workspace_root: Option<&Path>,
+    source: Option<&Path>,
+    path: &Path,
+    contents: &str,
+    assets: &[PublishAsset],
+) -> Result<(), String> {
+    let parent = path.parent().ok_or("Missing export directory")?;
+    let protected: Vec<String> = source.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+    let output_root = validate_publish_output(parent, path, &["html"], &protected)?;
+    let asset_root = if assets.is_empty() {
+        output_root
+    } else {
+        let source = fs::canonicalize(source.ok_or("Save the document before exporting local images")?)
+            .map_err(|error| format!("resolve source document failed: {error}"))?;
+        let root = workspace_root.and_then(|root| fs::canonicalize(root).ok())
+            .filter(|root| source.starts_with(root));
+        root.or_else(|| source.parent().map(Path::to_path_buf)).ok_or("Missing document directory")?
+    };
+    publish_html_bundle(&asset_root, path, contents, assets, &protected)
+}
+
+fn managed_assets(path: &Path) -> bool {
+    let marker = path.join(PUBLICATION_MARKER);
+    path.is_dir() && !path.is_symlink() && !marker.is_symlink()
+        && fs::read_to_string(marker).is_ok_and(|value| value == "Rune project assets\n")
+}
+
+fn publish_html_bundle(
+    canonical_root: &Path,
+    path: &Path,
+    contents: &str,
+    assets: &[PublishAsset],
+    protected_paths: &[String],
+) -> Result<(), String> {
+    static PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PUBLISH_LOCK.lock().map_err(|e| e.to_string())?;
     let parent = path.parent().ok_or_else(|| format!("invalid publish path: {}", path.display()))?;
     let stem = path.file_stem().and_then(|value| value.to_str()).filter(|value| !value.is_empty())
         .ok_or_else(|| format!("invalid publish filename: {}", path.display()))?;
     let target_assets = parent.join(format!("{stem}.assets"));
-    let staged_assets = parent.join(format!(".{stem}.assets.tmp"));
     let backup_assets = parent.join(format!(".{stem}.assets.backup"));
 
-    if target_assets.exists() {
-        let metadata = fs::symlink_metadata(&target_assets)
-            .map_err(|error| format!("inspect publish assets failed '{}': {error}", target_assets.display()))?;
-        if metadata.file_type().is_symlink() {
-            return Err(format!("publish assets may not be a symlink: {}", target_assets.display()));
+    if backup_assets.exists() || backup_assets.is_symlink() {
+        if target_assets.exists() || target_assets.is_symlink() || !managed_assets(&backup_assets) {
+            return Err(format!("publish backup already exists: {}", backup_assets.display()));
         }
-        if !metadata.is_dir()
-            || !fs::read_to_string(target_assets.join(PUBLICATION_MARKER))
-                .is_ok_and(|value| value == "Rune project assets\n")
-        {
+        fs::rename(&backup_assets, &target_assets)
+            .map_err(|error| format!("restore interrupted publish failed: {error}"))?;
+    }
+    if target_assets.exists() || target_assets.is_symlink() {
+        if !managed_assets(&target_assets) {
             return Err(format!(
                 "publish assets would replace an unmanaged path: {}",
                 target_assets.display()
@@ -175,57 +225,41 @@ pub fn publish_html(
         }
     }
 
-    if backup_assets.exists() && !target_assets.exists() {
-        fs::rename(&backup_assets, &target_assets)
-            .map_err(|error| format!("restore interrupted publish failed: {error}"))?;
-    }
-    if backup_assets.exists() {
-        return Err(format!("publish backup already exists: {}", backup_assets.display()));
-    }
-    if staged_assets.exists() {
-        fs::remove_dir_all(&staged_assets)
-            .map_err(|error| format!("remove stale publish staging failed: {error}"))?;
-    }
-
-    if !assets.is_empty() {
-        fs::create_dir(&staged_assets)
-            .map_err(|error| format!("create publish staging failed '{}': {error}", staged_assets.display()))?;
-        let staged = (|| -> Result<(), String> {
-            fs::write(staged_assets.join(PUBLICATION_MARKER), "Rune project assets\n")
-                .map_err(|error| format!("write publish marker failed: {error}"))?;
-            for asset in assets {
-                let relative = safe_relative_asset_path(&asset.relative_path)?;
-                let source = Path::new(&asset.source_path);
-                if !source.is_file() {
-                    return Err(format!("publish asset is not a readable file: {}", source.display()));
-                }
-                let canonical_source = fs::canonicalize(source)
-                    .map_err(|error| format!("resolve publish asset failed '{}': {error}", source.display()))?;
-                if !canonical_source.starts_with(&canonical_root) {
-                    return Err(format!("publish asset is outside workspace: {}", source.display()));
-                }
-                let target = staged_assets.join(relative);
-                if let Some(directory) = target.parent() {
-                    fs::create_dir_all(directory)
-                        .map_err(|error| format!("create publish asset directory failed '{}': {error}", directory.display()))?;
-                }
-                fs::copy(source, &target)
-                    .map_err(|error| format!("copy publish asset failed '{}' -> '{}': {error}", source.display(), target.display()))?;
+    let staging = if assets.is_empty() {
+        None
+    } else {
+        let staged_assets = tempfile::Builder::new().prefix(".rune-assets-").tempdir_in(parent)
+            .map_err(|error| format!("create publish staging failed: {error}"))?;
+        fs::write(staged_assets.path().join(PUBLICATION_MARKER), "Rune project assets\n")
+            .map_err(|error| format!("write publish marker failed: {error}"))?;
+        for asset in assets {
+            let relative = safe_relative_asset_path(&asset.relative_path)?;
+            let source = Path::new(&asset.source_path);
+            if !source.is_file() {
+                return Err(format!("publish asset is not a readable file: {}", source.display()));
             }
-            Ok(())
-        })();
-        if let Err(error) = staged {
-            let _ = fs::remove_dir_all(&staged_assets);
-            return Err(error);
+            let canonical_source = fs::canonicalize(source)
+                .map_err(|error| format!("resolve publish asset failed '{}': {error}", source.display()))?;
+            if !canonical_source.starts_with(canonical_root) {
+                return Err(format!("publish asset is outside workspace: {}", source.display()));
+            }
+            let target = staged_assets.path().join(relative);
+            if let Some(directory) = target.parent() {
+                fs::create_dir_all(directory)
+                    .map_err(|error| format!("create publish asset directory failed '{}': {error}", directory.display()))?;
+            }
+            fs::copy(&canonical_source, &target)
+                .map_err(|error| format!("copy publish asset failed '{}' -> '{}': {error}", source.display(), target.display()))?;
         }
-    }
+        Some(staged_assets)
+    };
 
     if target_assets.exists() {
         fs::rename(&target_assets, &backup_assets)
             .map_err(|error| format!("backup previous publish assets failed: {error}"))?;
     }
-    if !assets.is_empty() {
-        if let Err(error) = fs::rename(&staged_assets, &target_assets) {
+    if let Some(staged_assets) = staging {
+        if let Err(error) = fs::rename(staged_assets.path(), &target_assets) {
             if backup_assets.exists() {
                 let _ = fs::rename(&backup_assets, &target_assets);
             }
@@ -264,17 +298,6 @@ pub fn save_asset(doc_dir: &Path, bytes: &[u8], ext: &str) -> Result<String, Str
     Ok(format!("assets/{name}"))
 }
 
-/// 대상 파일과 같은 디렉토리의 `.<name>.tmp` 경로를 만든다.
-fn temp_sibling(path: &Path) -> Result<PathBuf, String> {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("invalid path: {}", path.display()))?;
-    let mut p = path.to_path_buf();
-    p.set_file_name(format!(".{name}.tmp"));
-    Ok(p)
-}
-
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct FileNode {
@@ -284,28 +307,38 @@ pub struct FileNode {
     pub children: Vec<FileNode>,
 }
 
-const IGNORE: &[&str] = &[".git", "node_modules", "target", ".superpowers"];
+pub(crate) fn is_markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
+        })
+}
 
-/// 폴더 재귀 스캔. dir 먼저·이름 오름차순, .md/.markdown 파일만(+ 비무시 디렉토리). depth 제한.
-pub fn scan_dir(root: &Path, depth: usize) -> Vec<FileNode> {
-    if depth > 12 { return vec![]; }
-    let mut dirs: Vec<FileNode> = vec![];
-    let mut files: Vec<FileNode> = vec![];
-    let Ok(entries) = fs::read_dir(root) else { return vec![]; };
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || IGNORE.contains(&name.as_str()) { continue; }
-        let path = e.path();
-        let p = path.to_string_lossy().to_string();
-        if path.is_dir() {
-            dirs.push(FileNode { name, path: p, is_dir: true, children: scan_dir(&path, depth + 1) });
-        } else if matches!(path.extension().and_then(|x| x.to_str()), Some("md") | Some("markdown")) {
-            files.push(FileNode { name, path: p, is_dir: false, children: vec![] });
-        }
-    }
-    dirs.sort_by_key(|entry| entry.name.to_lowercase());
-    files.sort_by_key(|entry| entry.name.to_lowercase());
-    dirs.into_iter().chain(files).collect()
+pub(crate) fn visible_component(name: &std::ffi::OsStr) -> bool {
+    !name.to_string_lossy().starts_with('.') && !matches!(name.to_str(), Some("node_modules" | "target"))
+}
+
+/// tree, index, 검색에서 같은 directory와 일반 Markdown file만 노출. symlink는 따라가지 않음.
+pub(crate) fn workspace_entries(dir: &Path) -> impl Iterator<Item = (PathBuf, bool)> {
+    fs::read_dir(dir).into_iter().flatten().filter_map(|item| {
+        let entry = item.ok()?;
+        if !visible_component(&entry.file_name()) { return None; }
+        let kind = entry.file_type().ok()?;
+        let path = entry.path();
+        (kind.is_dir() || (kind.is_file() && is_markdown_path(&path))).then_some((path, kind.is_dir()))
+    })
+}
+
+pub fn scan_dir(root: &Path) -> Vec<FileNode> {
+    let mut nodes: Vec<_> = workspace_entries(root).map(|(path, is_dir)| FileNode {
+        name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        path: path.to_string_lossy().into_owned(),
+        is_dir,
+        children: if is_dir { scan_dir(&path) } else { Vec::new() },
+    }).collect();
+    nodes.sort_by_cached_key(|node| (!node.is_dir, node.name.to_lowercase(), node.name.clone()));
+    nodes
 }
 
 /// dir/<name> 검증: 빈 이름·경로구분자·상위참조 금지.
@@ -364,6 +397,40 @@ mod tests {
         write_text_file_atomic(&file, "v1").unwrap();
         write_text_file_atomic(&file, "v2 longer").unwrap();
         assert_eq!(read_text_file(&file).unwrap(), "v2 longer");
+    }
+
+    #[test]
+    fn competing_saves_cannot_both_replace_the_same_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.md");
+        fs::write(&file, "original").unwrap();
+        let barrier = std::sync::Barrier::new(8);
+        let winners = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..8)
+                .map(|id| {
+                    let file = &file;
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        let text = format!("edit-{id}");
+                        barrier.wait();
+                        write_text_file_if_unchanged(file, Some("original"), &text)
+                            .unwrap()
+                            .then_some(text)
+                    })
+                })
+                .collect();
+            jobs.into_iter().filter_map(|job| job.join().unwrap()).collect::<Vec<_>>()
+        });
+        assert_eq!(winners, vec![fs::read_to_string(file).unwrap()]);
+    }
+
+    #[test]
+    fn atomic_write_does_not_truncate_an_existing_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let sibling = dir.path().join(".note.md.tmp");
+        fs::write(&sibling, "unrelated").unwrap();
+        write_text_file_atomic(&dir.path().join("note.md"), "mine").unwrap();
+        assert_eq!(fs::read_to_string(sibling).unwrap(), "unrelated");
     }
 
     #[test]
@@ -435,6 +502,49 @@ mod tests {
         let a1 = save_asset(dir.path(), b, "png").unwrap();
         let a2 = save_asset(dir.path(), b, "png").unwrap();
         assert_eq!(a1, a2);
+    }
+
+    #[test]
+    fn document_export_can_copy_workspace_images_to_another_directory_without_removing_user_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("ch/one.md");
+        fs::create_dir(doc.parent().unwrap()).unwrap();
+        fs::write(&doc, "source").unwrap();
+        let image = dir.path().join("cover.png");
+        fs::write(&image, "png bytes").unwrap();
+        let output = dest.path().join("One.html");
+        let user_dir = dest.path().join(".One.assets.tmp");
+        fs::create_dir(&user_dir).unwrap();
+        fs::write(user_dir.join("notes"), "keep").unwrap();
+        let mut assets = vec![PublishAsset {
+            source_path: image.to_string_lossy().into_owned(),
+            relative_path: "doc-1/cover.png".into(),
+        }];
+        let publish = |assets: &[PublishAsset], html: &str| {
+            publish_document_html(Some(dir.path()), Some(&doc), &output, html, assets)
+        };
+        publish(&assets, "first").unwrap();
+        assert_eq!(fs::read(dest.path().join("One.assets/doc-1/cover.png")).unwrap(), b"png bytes");
+        assert_eq!(fs::read_to_string(user_dir.join("notes")).unwrap(), "keep");
+        assets[0].source_path = user_dir.join("notes").to_string_lossy().into_owned();
+        assert!(publish(&assets, "second").is_err());
+        assert_eq!(fs::read_to_string(&output).unwrap(), "first");
+        assert_eq!(fs::read(dest.path().join("One.assets/doc-1/cover.png")).unwrap(), b"png bytes");
+        assert!(publish_document_html(None, Some(&doc), &doc, "html", &[]).is_err());
+        assert_eq!(fs::read_to_string(doc).unwrap(), "source");
+    }
+
+    #[test]
+    fn interrupted_publication_never_promotes_or_deletes_unmanaged_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join(".Book.assets.backup");
+        fs::create_dir(&backup).unwrap();
+        fs::write(backup.join("notes"), "keep").unwrap();
+        let result = publish_html(dir.path(), &dir.path().join("Book.html"), "book", &[], &[]);
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(backup.join("notes")).unwrap(), "keep");
+        assert!(!dir.path().join("Book.assets").exists());
     }
 
     #[test]
@@ -590,7 +700,7 @@ mod tests {
         std::fs::write(dir.path().join("a.md"), "a").unwrap();
         std::fs::write(dir.path().join("ignore.txt"), "x").unwrap();
         std::fs::write(dir.path().join("sub").join("c.md"), "c").unwrap();
-        let nodes = scan_dir(dir.path(), 0);
+        let nodes = scan_dir(dir.path());
         assert_eq!(nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), vec!["sub", "a.md", "b.md"]);
         let sub = &nodes[0];
         assert!(sub.is_dir && sub.children.len() == 1 && sub.children[0].name == "c.md");

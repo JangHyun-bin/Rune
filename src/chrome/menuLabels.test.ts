@@ -1,6 +1,10 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
 import { DICT, setLocale } from "../i18n/i18n";
 import { menuLabels, MENU_LABEL_KEYS } from "./menuLabels";
+
+// menuLabels reads navigator at module initialization, including in recent Node versions.
+vi.hoisted(() => { vi.stubGlobal("navigator", { platform: "Win32" }); });
+afterAll(() => vi.unstubAllGlobals());
 
 describe("menuLabels", () => {
   beforeEach(() => setLocale("en"));
@@ -59,4 +63,20 @@ describe("menuLabels", () => {
       expect(DICT.en, `MENU_LABEL_KEYS value "${key}" is not a real i18n key`).toHaveProperty(key);
     }
   });
+});
+
+
+it("uses Cmd hints on macOS and keeps the native Quit Rune label", async () => {
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  vi.resetModules();
+  const { setLocale } = await import("../i18n/i18n");
+  const { menuLabels } = await import("./menuLabels");
+  setLocale("en");
+  const labels = menuLabels();
+  expect(labels["file.save"]).toBe("Save    Cmd+S");
+  expect(labels["file.saveAs"]).toBe("Save as…    Cmd+Shift+S");
+  expect(labels["file.openFolder"]).toBe("Open folder…    Cmd+Shift+O");
+  expect(labels["app.quit"]).toBeUndefined();
+  setLocale("ko");
+  expect(menuLabels()["app.quit"]).toBeUndefined();
 });

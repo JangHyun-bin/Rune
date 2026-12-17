@@ -3,12 +3,13 @@ import type { EditorView } from "@codemirror/view";
 import type { PathChangePlan } from "../ipc/bindings";
 import { editorState, createEditorView, type EditorMode } from "../editor/editor";
 import { mountSplitPreview, type SplitPreview } from "../editor/splitPreview";
-import { samePath } from "./paths";
+import { pathKey, samePath } from "./paths";
 import { mountTabBar, type TabDragPayload } from "./tabBar";
 import { resolveHotExitTab, type HotExitPaneSnapshot } from "./hotExit";
 import {
   activeTab,
   closeTab as closeTabModel,
+  duplicateTab,
   emptyTabs,
   newUntitled,
   nextTabId as nextTabIdModel,
@@ -18,6 +19,7 @@ import {
   setActive,
   tabDirty,
   updateActiveText,
+  type Tab,
   type TabsState,
 } from "./tabs";
 
@@ -38,9 +40,11 @@ export interface EditorPaneOptions {
   extraExtensions?: (getDocPath: () => string | null) => Extension[];
   initialSplitRatio?: number;
   readFile: (path: string) => Promise<CommandResult<string> | CommandError>;
-  writeFile: (path: string, contents: string) => Promise<CommandResult<null> | CommandError>;
+  writeFileIfUnchanged: (path: string, expected: string | null, contents: string) => Promise<CommandResult<boolean> | CommandError>;
+  onSaved?: (path: string, text: string) => void;
   onActiveChange: (paneId: string) => void;
   onDirtyChange: (paneId: string) => void;
+  onTextChange?: (paneId: string, dirtyChanged: boolean) => void;
   onRequestSaveSettings: () => void;
   onReadError?: (message: string) => void;
   onSaveError?: (message: string) => void;
@@ -59,6 +63,9 @@ export interface EditorPane {
   newDoc(): void;
   switchTo(tabId: string): void;
   closeTab(tabId: string): void;
+  pendingSave(tabId: string): Promise<void> | undefined;
+  transferTabTo(target: EditorPane, payload: TabDragPayload, keepPane: boolean): boolean;
+  acceptTab(tab: Tab, state?: EditorState): boolean;
   closeOtherTabs(keepId: string): void;
   activeTabId(): string | null;
   nextTabId(): string | null;
@@ -68,6 +75,11 @@ export interface EditorPane {
   activePath(): string | null;
   activeText(): string;
   activeDirty(): boolean;
+  activeConflict(): boolean;
+  resolveConflict(choice: "keep" | "reload"): Promise<void>;
+  refreshFiles(paths: string[]): Promise<void>;
+  observeSave(path: string, text: string): void;
+  fileTab(path: string): Tab | undefined;
   hasDirtyTabs(): boolean;
   dirtyPaths(): string[];
   hotExitSnapshot(): HotExitPaneSnapshot | null;
@@ -77,44 +89,12 @@ export interface EditorPane {
   setEditorMode(mode: EditorMode): void;
   refreshWritingModes(): void;
   saveActive(): Promise<void>;
-  saveActiveAs(path: string): Promise<CommandResult<null> | CommandError | null>;
+  saveActiveAs(path: string, expectedContents?: string | null): Promise<CommandResult<null> | CommandError | null>;
   replaceActiveText(text: string, options?: { markSaved?: boolean }): void;
   flushSaves(): Promise<void>;
   setSplitRatio(ratio: number): void;
   splitRatio(): number;
   destroy(): void;
-}
-
-function markTabSavedById(
-  state: TabsState,
-  tabId: string,
-  path: string,
-  savedText: string,
-): { state: TabsState; updated: boolean } {
-  let updated = false;
-  const tabs = state.tabs.map((tab) => {
-    if (tab.id !== tabId || tab.path !== path) return tab;
-    if (tab.currentText !== savedText) return tab;
-    updated = true;
-    return { ...tab, savedText };
-  });
-  return { state: updated ? { ...state, tabs } : state, updated };
-}
-
-function markTabSavedAsById(
-  state: TabsState,
-  tabId: string,
-  expectedPath: string | null,
-  path: string,
-  savedText: string,
-): { state: TabsState; updated: boolean } {
-  let updated = false;
-  const tabs = state.tabs.map((tab) => {
-    if (tab.id !== tabId || tab.path !== expectedPath) return tab;
-    updated = true;
-    return { ...tab, path, savedText };
-  });
-  return { state: updated ? { ...state, tabs } : state, updated };
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -148,6 +128,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   let splitSourceRatio = clamp(options.initialSplitRatio ?? 0.5, 0.12, 0.88);
   const autosaveTimers = new Map<string, number>();
   const saveQueues = new Map<string, Promise<void>>();
+  const saveAsTargets = new Map<string, Promise<unknown>>();
 
   const tabBar = mountTabBar(tabbarHost, {
     paneId: id,
@@ -177,6 +158,14 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     return tab ? tabDirty(tab) : false;
   }
 
+  function fileTab(path: string): Tab | undefined {
+    return tabs.tabs.find((tab) => tab.path !== null && samePath(tab.path, path));
+  }
+
+  function replaceTab(tab: Tab): void {
+    tabs = { ...tabs, tabs: tabs.tabs.map((item) => item.id === tab.id ? tab : item) };
+  }
+
   function hasDirtyTabs(): boolean {
     return tabs.tabs.some(tabDirty);
   }
@@ -189,32 +178,13 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     change: Pick<PathChangePlan, "pathChanges" | "edits">,
   ): Promise<void> {
     stashActiveState();
-    for (const tab of [...tabs.tabs]) {
-      if (!tab.path || tabDirty(tab)) continue;
-      const moved = change.pathChanges.find((pathChange) => samePath(pathChange.from, tab.path!));
-      const nextPath = moved?.to ?? tab.path;
-      const rewritten = change.edits.some((edit) =>
-        samePath(edit.path, tab.path!) || samePath(edit.resultingPath, nextPath));
-      let nextText = tab.currentText;
-      if (rewritten) {
-        const result = await options.readFile(nextPath);
-        if (result.status === "error") {
-          console.error(result.error);
-          options.onReadError?.(result.error);
-        } else {
-          nextText = result.data;
-        }
-      }
-      if (!moved && !rewritten) continue;
-      tabs = {
-        ...tabs,
-        tabs: tabs.tabs.map((candidate) => candidate.id === tab.id
-          ? { ...candidate, path: nextPath, savedText: nextText, currentText: nextText }
-          : candidate),
-      };
-      states.delete(tab.id);
+    for (const tab of tabs.tabs) {
+      if (!tab.path) continue;
+      const moved = change.pathChanges.find((item) => samePath(item.from, tab.path!));
+      if (moved) replaceTab({ ...tab, path: moved.to });
     }
-    showActive();
+    renderTabs();
+    await refreshFiles(change.edits.map((edit) => edit.resultingPath));
     options.onDirtyChange(id);
     options.onRequestSaveSettings();
   }
@@ -234,8 +204,8 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     return tabs.tabs.length === 1 && !!tab && tab.path === null && !tabDirty(tab);
   }
 
-  function createState(doc: string): EditorState {
-    const getDocPath = () => activeTab(tabs)?.path ?? null;
+  function createState(doc: string | EditorState, tabId = tabs.activeId, initialPath: string | null = null): EditorState {
+    const getDocPath = () => tabs.tabs.find((tab) => tab.id === tabId)?.path ?? initialPath;
     return editorState(doc, onChange, options.extraExtensions?.(getDocPath) ?? [], editorMode, getDocPath);
   }
 
@@ -355,7 +325,6 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   function stashActiveState(): void {
     if (!tabs.activeId || !view) return;
     const activeId = tabs.activeId;
-    tabs = updateActiveText(tabs, view.state.doc.toString());
     states.set(activeId, view.state);
   }
 
@@ -377,12 +346,15 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   function onChange(text: string): void {
     const activeId = tabs.activeId;
     if (!activeId) return;
+    const wasDirty = activeDirty();
     tabs = updateActiveText(tabs, text);
     if (view) states.set(activeId, view.state);
     scheduleAutosave(activeId);
     syncSplitPreview(text);
-    renderTabs();
-    options.onDirtyChange(id);
+    const dirtyChanged = wasDirty !== activeDirty();
+    if (dirtyChanged) renderTabs();
+    if (options.onTextChange) options.onTextChange(id, dirtyChanged);
+    else options.onDirtyChange(id);
   }
 
   function clearAutosave(tabId: string): void {
@@ -394,6 +366,8 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
 
   function scheduleAutosave(tabId: string): void {
     clearAutosave(tabId);
+    const tab = tabs.tabs.find((item) => item.id === tabId);
+    if (!tab?.path || tab.externalText !== undefined) return;
     const timer = window.setTimeout(() => {
       autosaveTimers.delete(tabId);
       void saveTabIfDirty(tabId);
@@ -425,13 +399,18 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
   }
 
   async function openPath(path: string): Promise<boolean> {
-    const existing = tabs.tabs.find((tab) => tab.path === path);
+    const key = pathKey(path);
+    const saving = saveAsTargets.get(key);
+    if (saving) await saving;
+    const existing = fileTab(path);
     if (existing) {
       switchTo(existing.id);
       return true;
     }
 
     const result = await options.readFile(path);
+    // 읽는 사이 Save As가 시작됐다면 그 결과로 열린 tab을 사용.
+    if (saveAsTargets.has(key) || fileTab(path)) return openPath(path);
     if (result.status === "error") {
       console.error(result.error);
       options.onReadError?.(result.error);
@@ -475,12 +454,40 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     if (!closing) return;
     if (tabDirty(closing) && !canCloseDirtyTab(tabId)) return;
 
+    removeTab(tabId, false);
+  }
+
+  function acceptTab(tab: Tab, state?: EditorState): boolean {
+    if (!tab.path || fileTab(tab.path) || saveAsTargets.has(pathKey(tab.path))) return false;
+    stashActiveState();
+    const nextState = createState(state ?? tab.currentText, tab.id, tab.path);
+    if (hasOnlyCleanUntitledTab()) {
+      states.delete(tabs.tabs[0].id);
+      tabs = emptyTabs();
+    }
+    tabs = { tabs: [...tabs.tabs, tab], activeId: tab.id };
+    states.set(tab.id, nextState);
+    showActive();
+    if (tabDirty(tab)) scheduleAutosave(tab.id);
+    return true;
+  }
+
+  function transferTabTo(target: EditorPane, payload: TabDragPayload, keepPane: boolean): boolean {
+    const tab = tabs.tabs.find((item) => item.id === payload.tabId);
+    if (!tab?.path || tab.path !== payload.path || saveQueues.has(tab.id) || target.id === id) return false;
+    stashActiveState();
+    if (!target.acceptTab(payload.duplicate ? duplicateTab(tab) : tab, states.get(tab.id))) return false;
+    if (!payload.duplicate) removeTab(tab.id, keepPane);
+    return true;
+  }
+
+  function removeTab(tabId: string, keepPane: boolean): void {
     if (tabs.activeId !== tabId) stashActiveState();
     clearAutosave(tabId);
     states.delete(tabId);
     tabs = closeTabModel(tabs, tabId);
     if (!tabs.activeId) {
-      if (options.onEmptyPane?.(id)) return;
+      if (!keepPane && options.onEmptyPane?.(id)) return;
       tabs = newUntitled(tabs);
     }
     showActive();
@@ -572,14 +579,9 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     if (editorMode === mode) return;
 
     stashActiveState();
-    const text = activeTab(tabs)?.currentText ?? activeText();
     editorMode = mode;
-    states.clear();
-
-    const tab = activeTab(tabs);
-    const state = createState(text);
-    if (tab) states.set(tab.id, state);
-    currentView().setState(state);
+    for (const [tabId, state] of states) states.set(tabId, createState(state, tabId));
+    showActive();
     rebuildEditorLayout();
     renderTabs();
     options.onDirtyChange(id);
@@ -592,27 +594,101 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     return confirmClose("Close unsaved tab?");
   }
 
-  async function saveDirtyUntilClean(tabId: string): Promise<void> {
+  function acceptDisk(tab: Tab, disk: string | null, reason: "watch" | "reload" | "refused" = "watch"): void {
+    const reload = reason === "reload";
+    if (disk === tab.savedText && tab.externalText === undefined && !reload) return;
+    const conflict = disk === null || (!reload && disk !== tab.currentText && disk !== tab.savedText
+      && (reason === "refused" || tabDirty(tab)));
+    const text = conflict || (!reload && disk === tab.savedText) ? tab.currentText : disk;
+    const next: Tab = {
+      ...tab,
+      savedText: conflict ? tab.savedText : disk,
+      currentText: text,
+      externalText: conflict ? disk : undefined,
+    };
+    if (next.externalText === tab.externalText && text === tab.currentText && next.savedText === tab.savedText) return;
+    replaceTab(next);
+    if (conflict || !tabDirty(next)) clearAutosave(tab.id);
+    else scheduleAutosave(tab.id);
+    if (text !== tab.currentText) {
+      states.delete(tab.id);
+      if (tabs.activeId === tab.id) showActive();
+    }
+    renderTabs();
+    options.onDirtyChange(id);
+  }
+
+  function observeSave(path: string, text: string): void {
+    const tab = fileTab(path);
+    if (tab && tab.pendingText === undefined) acceptDisk(tab, text);
+  }
+
+  async function refreshFiles(paths: string[]): Promise<void> {
+    const affected = tabs.tabs.filter((tab) => tab.path && paths.some((path) => samePath(path, tab.path!)));
+    await Promise.all(affected.map(({ id: tabId, path }) => enqueueTabSave(tabId, async () => {
+      const before = fileTab(path!);
+      if (before?.id !== tabId) return;
+      const result = await options.readFile(path!);
+      const tab = fileTab(path!);
+      if (tab?.id !== tabId || tab.savedText !== before.savedText) return;
+      acceptDisk(tab, result.status === "ok" ? result.data : null);
+    })));
+  }
+
+  async function resolveConflict(choice: "keep" | "reload"): Promise<void> {
+    const tab = activeTab(tabs);
+    if (!tab?.path || tab.externalText === undefined) return;
+    const path = tab.path;
+    await enqueueTabSave(tab.id, async () => {
+      if (fileTab(path) !== tab) return;
+      if (choice === "keep") {
+        await saveDirtyUntilClean(tab.id, true);
+        return;
+      }
+      const result = await options.readFile(path);
+      if (fileTab(path) !== tab) return;
+      if (result.status === "error") options.onReadError?.(result.error);
+      else acceptDisk(tab, result.data, "reload");
+    });
+    options.onDirtyChange(id);
+  }
+
+  async function saveDirtyUntilClean(tabId: string, keep = false): Promise<void> {
     while (true) {
       const tab = tabs.tabs.find((candidate) => candidate.id === tabId);
-      if (!tab?.path || !tabDirty(tab)) return;
-
+      if (!tab?.path || !tabDirty(tab) || (tab.externalText !== undefined && !keep)) return;
       const path = tab.path;
       const text = tab.currentText;
-      const result = await options.writeFile(path, text);
+      const expected = tab.externalText !== undefined ? tab.externalText : tab.savedText;
+      keep = false;
+      replaceTab({ ...tab, pendingText: text });
+      const result = await options.writeFileIfUnchanged(path, expected, text);
+      const current = tabs.tabs.find((candidate) => candidate.id === tabId && candidate.path === path);
+      if (result.status === "ok" && result.data) options.onSaved?.(path, text);
+      if (!current) return;
+      const next = { ...current, pendingText: undefined };
+      replaceTab(next);
       if (result.status === "error") {
-        console.error(result.error);
         options.onSaveError?.(result.error);
+        renderTabs();
+        options.onDirtyChange(id);
+        return;
+      }
+      if (!result.data) {
+        const disk = await options.readFile(path);
+        const latest = fileTab(path);
+        if (latest?.id === tabId) {
+          acceptDisk(latest, disk.status === "ok" ? disk.data : null, "refused");
+          if (disk.status === "ok" && disk.data === latest.savedText && tabDirty(latest)) scheduleAutosave(tabId);
+        }
         return;
       }
 
-      const saved = markTabSavedById(tabs, tabId, path, text);
-      if (saved.updated) {
-        tabs = saved.state;
-        renderTabs();
-        options.onDirtyChange(id);
-        options.onRequestSaveSettings();
-      }
+      // 쓰기 도중 undo한 경우에도 실제로 저장된 본문이 다음 비교 기준.
+      replaceTab({ ...next, savedText: text, externalText: undefined });
+      renderTabs();
+      options.onDirtyChange(id);
+      if (next.currentText === text) options.onRequestSaveSettings();
     }
   }
 
@@ -628,37 +704,39 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     await saveTabIfDirty(activeId);
   }
 
-  async function saveActiveAs(path: string): Promise<CommandResult<null> | CommandError | null> {
-    const activeId = tabs.activeId;
-    if (!activeId) return null;
-    stashActiveState();
+  async function saveActiveAs(path: string, expectedContents: string | null = null): Promise<CommandResult<null> | CommandError | null> {
     const tab = activeTab(tabs);
     if (!tab) return null;
-    clearAutosave(activeId);
-
-    const originalPath = tab.path;
-    const text = tab.currentText;
-    return enqueueTabSave(activeId, async () => {
-      const current = tabs.tabs.find((candidate) => candidate.id === activeId);
-      if (!current || current.path !== originalPath) return null;
-
-      const result = await options.writeFile(path, text);
-      if (result.status === "error") {
-        console.error(result.error);
-        options.onSaveError?.(result.error);
-        return result;
-      }
-
-      const saved = markTabSavedAsById(tabs, activeId, originalPath, path, text);
-      if (saved.updated) {
-        tabs = saved.state;
-        renderTabs();
-        options.onDirtyChange(id);
-        options.onRequestSaveSettings();
-        await saveDirtyUntilClean(activeId);
-      }
-      return result;
+    if (tab.path && samePath(tab.path, path)) {
+      await saveActive();
+      return null;
+    }
+    const key = pathKey(path);
+    if (fileTab(path) || saveAsTargets.has(key)) return { status: "error", error: "Destination is already open" };
+    clearAutosave(tab.id);
+    const writing = enqueueTabSave<CommandResult<null> | CommandError | null>(tab.id, async () => {
+      const before = tabs.tabs.find((item) => item.id === tab.id);
+      if (!before || before.path !== tab.path) return null;
+      const text = before.currentText;
+      const result = await options.writeFileIfUnchanged(path, expectedContents, text);
+      if (result.status === "error") return result;
+      if (!result.data) return { status: "error", error: "Destination changed during Save As" };
+      options.onSaved?.(path, text);
+      const current = tabs.tabs.find((item) => item.id === tab.id);
+      if (!current || current.path !== tab.path) return null;
+      replaceTab({ ...current, path, savedText: text, externalText: undefined });
+      renderTabs();
+      options.onDirtyChange(id);
+      options.onRequestSaveSettings();
+      await saveDirtyUntilClean(tab.id);
+      return { status: "ok", data: null };
     });
+    saveAsTargets.set(key, writing);
+    try {
+      return await writing;
+    } finally {
+      saveAsTargets.delete(key);
+    }
   }
 
   function replaceActiveText(text: string, replaceOptions: { markSaved?: boolean } = {}): void {
@@ -671,6 +749,7 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
       ...tab,
       currentText: text,
       savedText: replaceOptions.markSaved ? text : tab.savedText,
+      externalText: replaceOptions.markSaved ? undefined : tab.externalText,
     };
     tabs = {
       ...tabs,
@@ -722,6 +801,9 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     newDoc,
     switchTo,
     closeTab,
+    pendingSave: (tabId) => saveQueues.get(tabId),
+    transferTabTo,
+    acceptTab,
     closeOtherTabs,
     activeTabId,
     nextTabId() {
@@ -737,6 +819,11 @@ export function createEditorPane(options: EditorPaneOptions): EditorPane {
     activePath,
     activeText,
     activeDirty,
+    activeConflict: () => activeTab(tabs)?.externalText !== undefined,
+    resolveConflict,
+    refreshFiles,
+    observeSave,
+    fileTab,
     hasDirtyTabs,
     dirtyPaths,
     hotExitSnapshot,

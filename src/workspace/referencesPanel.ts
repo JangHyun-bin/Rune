@@ -1,3 +1,4 @@
+import type { ReferenceSource } from "../project/referenceIndex";
 import { findCitationGroups, referenceText, type CitationEntry, type CitationLibrary } from "../project/citations";
 import { t } from "../i18n/i18n";
 
@@ -30,13 +31,13 @@ export interface ReferencesPanel {
 
 export function buildReferenceItems(
   library: CitationLibrary,
-  documents: ReferenceDocument[],
+  documents: (ReferenceDocument | ReferenceSource)[],
   activePath: string | null,
 ): ReferenceItem[] {
   const entries = new Map(library.entries.map((entry) => [entry.key.toLocaleLowerCase(), entry]));
   const occurrences = new Map<string, { key: string; values: ReferenceOccurrence[] }>();
   for (const document of documents) {
-    for (const group of findCitationGroups(document.markdown)) {
+    for (const group of "groups" in document ? document.groups : findCitationGroups(document.markdown)) {
       for (const item of group.items) {
         const normalized = item.key.toLocaleLowerCase();
         const current = occurrences.get(normalized) ?? { key: entries.get(normalized)?.key ?? item.key, values: [] };

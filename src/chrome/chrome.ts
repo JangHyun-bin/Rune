@@ -4,7 +4,8 @@ import { sparkleSvg } from "../brand/sparkle";
 
 export interface Chrome {
   setTitle(name: string, dirty: boolean): void;
-  setStatus(text: string, line: number, col: number): void;
+  setWordCount(text: string): void;
+  setCursor(line: number, col: number): void;
   relabel(): void;
 }
 
@@ -59,10 +60,13 @@ export function mountChrome(
 
   return {
     setTitle(name, dirty) {
-      document.title = dirty ? `${name} *` : name;
+      const title = dirty ? `${name} *` : name;
+      if (title !== document.title) document.title = title;
     },
-    setStatus(text, line, col) {
+    setWordCount(text) {
       left.textContent = t("status.words", { n: countWords(text) });
+    },
+    setCursor(line, col) {
       lineCol.textContent = t("status.lineCol", { line, col });
     },
     relabel() {

@@ -1,3 +1,4 @@
+mod citations;
 mod fs_ops;
 mod hot_exit;
 mod native_drag;
@@ -26,7 +27,11 @@ extern "C" {
 
 pub struct WatcherState(pub Mutex<Option<notify::RecommendedWatcher>>);
 pub struct SearchState(pub Arc<Mutex<HashSet<u64>>>);
-pub struct WorkspaceIndexState(pub Mutex<Option<Arc<workspace_index::WorkspaceIndex>>>);
+#[derive(Default)]
+pub struct WorkspaceIndexState {
+    pub current: Mutex<Option<Arc<workspace_index::WorkspaceIndex>>>,
+    pub writer: tauri::async_runtime::Mutex<()>,
+}
 /// File paths Rune was launched with (double-clicked .md via file association),
 /// pending until the frontend is ready to open them.
 pub struct LaunchFile(pub Mutex<Vec<String>>);
@@ -121,7 +126,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(WatcherState(Mutex::new(None)))
         .manage(SearchState(Arc::new(Mutex::new(HashSet::new()))))
-        .manage(WorkspaceIndexState(Mutex::new(None)))
+        .manage(WorkspaceIndexState::default())
         .manage(LaunchFile(Mutex::new(initial.into_iter().collect())))
         .manage(AppReady(AtomicBool::new(false)))
         .setup(|app| {
@@ -177,6 +182,8 @@ pub fn run() {
             commands::read_file,
             commands::write_file,
             commands::write_file_if_unchanged,
+            commands::format_project_citations,
+            commands::publish_document_html,
             commands::publish_project_html,
             commands::pandoc_available,
             commands::publish_project_external,

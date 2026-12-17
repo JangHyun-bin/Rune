@@ -5,18 +5,12 @@ export interface MatchRange {
 
 export function findMatches(text: string, query: string, caseSensitive = false): MatchRange[] {
   if (query.length === 0) return [];
-  const haystack = caseSensitive ? text : text.toLocaleLowerCase();
-  const needle = caseSensitive ? query : query.toLocaleLowerCase();
+  const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(literal, caseSensitive ? "gu" : "giu");
   const matches: MatchRange[] = [];
-  let from = 0;
-
-  while (from <= haystack.length) {
-    const index = haystack.indexOf(needle, from);
-    if (index === -1) break;
-    matches.push({ from: index, to: index + query.length });
-    from = index + query.length;
+  for (const match of text.matchAll(pattern)) {
+    matches.push({ from: match.index!, to: match.index! + match[0].length });
   }
-
   return matches;
 }
 

@@ -41,6 +41,7 @@ export function createHotExitStore(
       return pending ? enqueue() : writes;
     },
     async discard(): Promise<void> {
+      if (!enabled) return;
       cancelTimer();
       pending = false;
       await writes.catch(() => {});

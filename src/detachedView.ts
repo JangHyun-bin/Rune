@@ -264,8 +264,8 @@ function render(): void {
       );
       let lastProject = "";
       panels.set(viewId, { element, refresh: () => {
-        const key = `${context.currentFolder ?? ""}\0${context.workspaceFiles.map((file) => file.path).join("\0")}`;
-        if (lastProject !== key) { lastProject = key; void panel.refresh(context.currentFolder, context.workspaceFiles); }
+        const key = `${context.projectMove?.planId ?? ""}\0${context.currentFolder ?? ""}\0${context.workspaceFiles.map((file) => file.path).join("\0")}`;
+        if (lastProject !== key) { lastProject = key; void panel.refresh(context.currentFolder, context.workspaceFiles, context.projectMove); }
       }, focus: panel.focus, dispose: panel.dispose });
     } else if (viewId === "search") {
       const panel = mountSearchPanel(element, () => context.currentFolder, () => context.activePath, openPath,

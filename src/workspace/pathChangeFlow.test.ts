@@ -44,6 +44,13 @@ describe("runPathChange", () => {
     expect(deps.apply).not.toHaveBeenCalled();
   });
 
+  it("checks affected drafts again after waiting for confirmation", async () => {
+    const deps = dependencies({ dirtyPaths: vi.fn().mockReturnValueOnce([]).mockReturnValue([plan.source]) });
+    expect(await runPathChange("root", "old", "new", deps)).toBe("blocked");
+    expect(deps.preview).toHaveBeenCalledOnce();
+    expect(deps.apply).not.toHaveBeenCalled();
+  });
+
   it("leaves the workspace untouched when preview is canceled", async () => {
     const deps = dependencies({ preview: vi.fn(async () => false) });
     expect(await runPathChange("root", "old", "new", deps)).toBe("canceled");
