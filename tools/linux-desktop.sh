@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${DISPLAY:-}" == :91 && -n "${RUNNER_TEMP:-}" ]] || exit 1
+state=$(mktemp -d "$RUNNER_TEMP/rune-$1.XXXXXX")
+export RUNE_WDIO_SETTINGS_PATH="$state/settings.json" RUNE_WDIO_HOT_EXIT_PATH="$state/hot-exit.json"
+export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE GDK_BACKEND=x11
+xfwm4 --compositor=off >"$state/xfwm.log" 2>&1 &
+wm=$!
+trap 'kill "$wm" 2>/dev/null || true; wait "$wm" 2>/dev/null || true' EXIT
+for i in {1..40}; do
+  if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'; then break; fi
+  sleep .2
+done
+kill -0 "$wm" || { cat "$state/xfwm.log"; exit 1; }
+case "$1" in
+  storage) node e2e/run-desktop.mjs storage ;;
+  ime)
+    export GTK_IM_MODULE=ibus XMODIFIERS=@im=ibus
+    ibus-daemon -drx
+    for i in {1..30}; do ibus list-engine 2>/dev/null | grep -i hangul && break; sleep .3; done
+    gsettings list-recursively org.freedesktop.ibus.engine.hangul
+    ibus engine hangul
+    node e2e/run-desktop.mjs ime ;;
+  docking) npm run test:e2e:workbench:linux ;;
+  *) exit 64 ;;
+esac

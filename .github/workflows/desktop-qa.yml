@@ -1,0 +1,87 @@
+name: desktop-qa
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, stabilize/editor-recovery-publication]
+    paths:
+      - ".github/workflows/desktop-qa.yml"
+      - "tools/linux-desktop*"
+      - "e2e/**"
+      - "src/**"
+      - "src-tauri/**"
+      - "package*.json"
+      - "wdio*.mjs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - name: Install Xorg, Xfce, keyboard input and printing dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf build-essential webkit2gtk-driver dbus-x11 xserver-xorg-core \
+            xserver-xorg-video-dummy x11-utils x11-xserver-utils xauth xdotool xfwm4 xfce4-settings \
+            ibus ibus-gtk3 ibus-hangul fonts-noto-cjk cups cups-client printer-driver-cups-pdf \
+            python3-pyatspi at-spi2-core poppler-utils
+          cargo install tauri-driver --locked
+      - name: Build the isolated app
+        env:
+          VITE_WDIO: "1"
+          VITE_NATIVE_DOCKING: "1"
+        run: |
+          npm ci
+          npm run tauri -- build --debug --no-bundle --features webdriver --config src-tauri/tauri.smoke.conf.json -- --locked
+      - name: Start a private desktop and bounded filesystem
+        run: |
+          export XAUTHORITY="$RUNNER_TEMP/rune-xauth" DISPLAY=:91
+          touch "$XAUTHORITY"
+          chmod 600 "$XAUTHORITY"
+          xauth add "$DISPLAY" . "$(mcookie)"
+          sudo -n /usr/lib/xorg/Xorg "$DISPLAY" -noreset -nolisten tcp -auth "$XAUTHORITY" \
+            -config "$PWD/tools/linux-desktop.conf" -logfile "$RUNNER_TEMP/Xorg.log" >"$RUNNER_TEMP/xorg.out" 2>&1 &
+          for i in {1..40}; do xdpyinfo >/dev/null 2>&1 && break; sleep 0.25; done
+          xdpyinfo | grep 'dimensions:' || { cat "$RUNNER_TEMP/xorg.out" "$RUNNER_TEMP/Xorg.log"; exit 1; }
+          mkdir "$RUNNER_TEMP/rune-small"
+          sudo -n mount -t tmpfs -o size=2M,mode=0700,uid="$(id -u)",noexec,nodev,nosuid tmpfs "$RUNNER_TEMP/rune-small"
+          printf 'DISPLAY=%s\nXAUTHORITY=%s\nRUNE_SMALL_FS=%s\n' "$DISPLAY" "$XAUTHORITY" "$RUNNER_TEMP/rune-small" >> "$GITHUB_ENV"
+      - name: Verify recovery after denied writes and ENOSPC
+        id: storage
+        run: dbus-run-session -- bash tools/linux-desktop.sh storage
+      - name: Type with the Korean input method
+        if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
+        run: dbus-run-session -- bash tools/linux-desktop.sh ime
+      - name: Tear off Outline, dock in Panel and restart
+        if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
+        run: dbus-run-session -- bash tools/linux-desktop.sh docking
+      - name: Release the test filesystem
+        if: always()
+        run: |
+          if mountpoint -q "$RUNNER_TEMP/rune-small"; then sudo -n umount "$RUNNER_TEMP/rune-small"; fi
