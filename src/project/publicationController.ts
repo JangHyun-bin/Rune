@@ -8,6 +8,7 @@ import {
   buildProjectPublication, materializeProjectHtml, materializeProjectHtmlForOutput,
   projectOutputPath, type ProjectPublication,
 } from "./projectExport";
+import { projectResourceAbsolutePath } from "./citations";
 import { projectRelativePath } from "./projectPaths";
 import { hasFatalProjectDiagnostics, inspectProject, type ProjectInspection } from "./projectPreflight";
 
@@ -86,7 +87,12 @@ export function createPublicationController(options: {
       styledCitations,
     });
     assertCurrent(root, request);
-    return { root, request, title: project.title, profile, publication, documents };
+    const protectedPaths = [
+      ...documents.map((document) => document.absolutePath!),
+      ...project.bibliography.map((path) => projectResourceAbsolutePath(root, path)),
+      ...project.publishing.profiles.filter(({ csl }) => csl).map(({ csl }) => projectResourceAbsolutePath(root, csl)),
+    ];
+    return { root, request, title: project.title, profile, publication, protectedPaths };
   }
 
   async function previewProject(project: RuneProject, selected: PublishingProfile): Promise<void> {
@@ -101,7 +107,7 @@ export function createPublicationController(options: {
 
   async function publishProject(project: RuneProject, selected: PublishingProfile): Promise<boolean> {
     try {
-      const { root, request, title, profile, publication, documents } = await render(project, selected.id, false);
+      const { root, request, title, profile, publication, protectedPaths } = await render(project, selected.id, false);
       if (profile.format === "pdf") {
         await printHtmlDocument(previewPublicationHtml(publication), title);
         return true;
@@ -109,7 +115,6 @@ export function createPublicationController(options: {
       const outputPath = projectOutputPath(root, profile.outputDirectory, title, profile.format);
       const contents = materializeProjectHtmlForOutput(publication, outputPath);
       const assets = publication.assets.map(({ sourcePath, relativePath }) => ({ sourcePath, relativePath }));
-      const protectedPaths = documents.map((document) => document.absolutePath!);
       if (profile.format !== "html") {
         const available = await commands.pandocAvailable();
         if (available.status === "error") throw new Error(available.error);

@@ -7,6 +7,9 @@ const commands = vi.hoisted(() => ({
   publishProjectHtml: vi.fn(),
   publishProjectExternal: vi.fn(),
   pandocAvailable: vi.fn(),
+  readFile: vi.fn(),
+  pathExists: vi.fn(),
+  formatProjectCitations: vi.fn(),
 }));
 vi.mock("../ipc/bindings", () => ({ commands }));
 
@@ -28,6 +31,27 @@ function fixture() {
 }
 
 describe("publication controller", () => {
+  it("protects bibliography and citation styles inside a previous HTML asset directory", async () => {
+    const { project, preflightCurrentProject, publishProject } = fixture();
+    project.bibliography = ["exports/Book.assets/refs.bib"];
+    const profile = activePublishingProfile(project);
+    profile.csl = "exports/Book.assets/custom.csl";
+    project.publishing.profiles.push({ ...profile, id: "other", csl: "exports/Book.assets/other.csl" });
+    commands.pathExists.mockResolvedValue({ status: "ok", data: true });
+    commands.readFile.mockImplementation(async (path: string) => ({
+      status: "ok", data: path.endsWith(".bib") ? "@book{Han, title={Text}}" : "<style/>",
+    }));
+    commands.formatProjectCitations.mockResolvedValue({ status: "ok", data: {
+      citations: [], references: [], hangingIndent: false, notes: false,
+    } });
+    expect(await preflightCurrentProject(project)).toEqual([]);
+    expect(await publishProject(project, profile)).toBe(true);
+    expect(commands.publishProjectHtml.mock.calls[0][4]).toEqual([
+      "/book/a.md", "/book/exports/Book.assets/refs.bib",
+      "/book/exports/Book.assets/custom.csl", "/book/exports/Book.assets/other.csl",
+    ]);
+  });
+
   it("uses the inspected draft and profile exactly once across detached view messages", async () => {
     const { project, drafts, preflightCurrentProject, publishProject } = fixture();
     expect(await preflightCurrentProject(project)).toEqual([]);

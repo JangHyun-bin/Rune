@@ -115,44 +115,7 @@ where
     fs::write(&input, html)
         .map_err(|error| format!("write Pandoc input failed '{}': {error}", input.display()))?;
     let asset_root = staging.path().join(format!("{stem}.assets"));
-    for asset in assets {
-        let relative = fs_ops::safe_relative_asset_path(&asset.relative_path)?;
-        let source = Path::new(&asset.source_path);
-        if !source.is_file() {
-            return Err(format!(
-                "publish asset is not a readable file: {}",
-                source.display()
-            ));
-        }
-        let canonical_source = fs::canonicalize(source).map_err(|error| {
-            format!(
-                "resolve publish asset failed '{}': {error}",
-                source.display()
-            )
-        })?;
-        if !canonical_source.starts_with(&canonical_root) {
-            return Err(format!(
-                "publish asset is outside workspace: {}",
-                source.display()
-            ));
-        }
-        let target = asset_root.join(relative);
-        if let Some(directory) = target.parent() {
-            fs::create_dir_all(directory).map_err(|error| {
-                format!(
-                    "create Pandoc asset directory failed '{}': {error}",
-                    directory.display()
-                )
-            })?;
-        }
-        fs::copy(source, &target).map_err(|error| {
-            format!(
-                "copy Pandoc asset failed '{}' -> '{}': {error}",
-                source.display(),
-                target.display()
-            )
-        })?;
-    }
+    fs_ops::stage_publication_assets(&canonical_root, &asset_root, assets)?;
 
     converter(&input, &temporary, &format)?;
     let output_metadata = fs::metadata(&temporary)

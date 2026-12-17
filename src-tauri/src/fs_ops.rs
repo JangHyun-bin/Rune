@@ -99,7 +99,7 @@ pub struct PublishAsset {
 
 const PUBLICATION_MARKER: &str = ".rune-publication";
 
-pub(crate) fn safe_relative_asset_path(path: &str) -> Result<PathBuf, String> {
+fn safe_relative_asset_path(path: &str) -> Result<PathBuf, String> {
     let value = Path::new(path);
     if value.is_absolute()
         || value.components().any(|component| !matches!(component, std::path::Component::Normal(_)))
@@ -107,6 +107,33 @@ pub(crate) fn safe_relative_asset_path(path: &str) -> Result<PathBuf, String> {
         return Err(format!("invalid publish asset path: {path}"));
     }
     Ok(value.to_path_buf())
+}
+
+pub(crate) fn stage_publication_assets(
+    canonical_root: &Path,
+    destination: &Path,
+    assets: &[PublishAsset],
+) -> Result<(), String> {
+    for asset in assets {
+        let relative = safe_relative_asset_path(&asset.relative_path)?;
+        let source = Path::new(&asset.source_path);
+        if !source.is_file() {
+            return Err(format!("publish asset is not a readable file: {}", source.display()));
+        }
+        let canonical_source = fs::canonicalize(source)
+            .map_err(|error| format!("resolve publish asset failed '{}': {error}", source.display()))?;
+        if !canonical_source.starts_with(canonical_root) {
+            return Err(format!("publish asset is outside workspace: {}", source.display()));
+        }
+        let target = destination.join(relative);
+        if let Some(directory) = target.parent() {
+            fs::create_dir_all(directory)
+                .map_err(|error| format!("create publish asset directory failed '{}': {error}", directory.display()))?;
+        }
+        fs::copy(&canonical_source, &target)
+            .map_err(|error| format!("copy publish asset failed '{}' -> '{}': {error}", source.display(), target.display()))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_publish_output(
@@ -252,25 +279,7 @@ fn publish_html_bundle(
             .map_err(|error| format!("create publish staging failed: {error}"))?;
         fs::write(staged_assets.path().join(PUBLICATION_MARKER), "Rune project assets\n")
             .map_err(|error| format!("write publish marker failed: {error}"))?;
-        for asset in assets {
-            let relative = safe_relative_asset_path(&asset.relative_path)?;
-            let source = Path::new(&asset.source_path);
-            if !source.is_file() {
-                return Err(format!("publish asset is not a readable file: {}", source.display()));
-            }
-            let canonical_source = fs::canonicalize(source)
-                .map_err(|error| format!("resolve publish asset failed '{}': {error}", source.display()))?;
-            if !canonical_source.starts_with(canonical_root) {
-                return Err(format!("publish asset is outside workspace: {}", source.display()));
-            }
-            let target = staged_assets.path().join(relative);
-            if let Some(directory) = target.parent() {
-                fs::create_dir_all(directory)
-                    .map_err(|error| format!("create publish asset directory failed '{}': {error}", directory.display()))?;
-            }
-            fs::copy(&canonical_source, &target)
-                .map_err(|error| format!("copy publish asset failed '{}' -> '{}': {error}", source.display(), target.display()))?;
-        }
+        stage_publication_assets(canonical_root, staged_assets.path(), assets)?;
         Some(staged_assets)
     };
 
@@ -705,6 +714,26 @@ mod tests {
         assert!(asset_result.is_err());
         assert!(output_result.is_err());
         assert!(!outside.path().join("Book.html").exists());
+    }
+
+    #[test]
+    fn republishing_cannot_remove_citation_files_in_the_previous_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("Book.html");
+        let cover = dir.path().join("cover.png");
+        fs::write(&cover, b"cover").unwrap();
+        publish_html(dir.path(), &output, "previous", &[PublishAsset {
+            source_path: cover.to_string_lossy().into_owned(),
+            relative_path: "cover.png".into(),
+        }], &[]).unwrap();
+        for name in ["refs.bib", "custom.csl"] {
+            let source = dir.path().join("Book.assets").join(name);
+            fs::write(&source, b"original").unwrap();
+            let protected = [source.to_string_lossy().into_owned()];
+            assert!(publish_html(dir.path(), &output, "new", &[], &protected).is_err());
+            assert_eq!(fs::read(&source).unwrap(), b"original");
+            assert_eq!(fs::read(&output).unwrap(), b"previous");
+        }
     }
 
     #[test]
