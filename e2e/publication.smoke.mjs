@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 
 const format = process.env.RUNE_EDITOR_PHASE;
@@ -11,8 +12,13 @@ describe("publication golden fixture", () => {
     await $(".project-actions").waitForExist();
     await browser.execute(() => {
       const publish = [...document.querySelectorAll(".project-actions button")].find((b) => b.textContent === "Publish");
-      publish.click();
+      setTimeout(() => publish.click(), 0);
     });
+    if (format === "pdf") {
+      // The GTK modal blocks WebKit commands until the native dialog closes.
+      execFileSync("bash", ["tools/linux-desktop-print.sh"], { stdio: "inherit", timeout: 50_000 });
+      return;
+    }
     await browser.waitUntil(async () => {
       const error = await browser.execute(() => document.querySelector(".error-banner:not(.hidden) .eb-msg")?.textContent);
       if (error) throw Error(error);

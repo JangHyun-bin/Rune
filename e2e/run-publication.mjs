@@ -14,11 +14,14 @@ await withEditorFixture(async ({ folder, settings, launch }) => {
   for (const name of [...project.files, "compact.csl", "sources.bib"]) copyFileSync(join(fixture, name), join(folder, name));
   mkdirSync(join(folder, "art"));
   copyFileSync(join(root, "src-tauri", "icons", "32x32.png"), join(folder, "art", "cover A.png"));
-  for (const format of ["html", "docx", "epub"]) {
+  const print = process.env.RUNE_GTK_PRINT === "1";
+  if (print && (process.env.GITHUB_ACTIONS !== "true" || process.env.DISPLAY !== ":91")) throw Error("An isolated print desktop is required");
+  for (const format of print ? ["pdf"] : ["html", "docx", "epub"]) {
     project.publishing.profiles[0].format = format;
     writeFileSync(join(folder, ".rune-project.json"), JSON.stringify(project));
     await launch("publication.smoke.mjs", format);
   }
+  if (print) return;
   const output = join(folder, "exports");
   try {
     execFileSync(python, [join(root, "tools/verify-publication.py"), output], { stdio: "inherit" });

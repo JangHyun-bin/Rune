@@ -22,5 +22,11 @@ case "$1" in
     ibus engine hangul
     node e2e/run-desktop.mjs ime ;;
   docking) npm run test:e2e:workbench:linux ;;
+  print)
+    export RUNE_GTK_PRINT=1 XDG_CONFIG_HOME="$state/config" RUNE_PRINT_DIR="$state/printed"
+    mkdir -p "$XDG_CONFIG_HOME/gtk-3.0" "$RUNE_PRINT_DIR"
+    printf '[Settings]\ngtk-print-backends=file\n' > "$XDG_CONFIG_HOME/gtk-3.0/settings.ini"
+    printf 'XDG_DOCUMENTS_DIR="%s"\n' "$RUNE_PRINT_DIR" > "$XDG_CONFIG_HOME/user-dirs.dirs"
+    npm run test:e2e:publication ;;
   *) exit 64 ;;
 esac

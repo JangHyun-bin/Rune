@@ -49,8 +49,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev \
             librsvg2-dev patchelf build-essential webkit2gtk-driver dbus-x11 xserver-xorg-core \
             xserver-xorg-video-dummy x11-utils x11-xserver-utils xauth xdotool xfwm4 xfce4-settings \
-            ibus ibus-gtk3 ibus-hangul fonts-noto-cjk cups cups-client printer-driver-cups-pdf \
-            python3-pyatspi at-spi2-core poppler-utils
+            ibus ibus-gtk3 ibus-hangul fonts-noto-cjk poppler-utils
           cargo install tauri-driver --locked
       - name: Build the isolated app
         env:
@@ -84,6 +83,9 @@ jobs:
       - name: Exercise real checkout and mass replacement
         if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
         run: dbus-run-session -- bash tools/linux-desktop.sh checkout
+      - name: Print through the native GTK file dialog
+        if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
+        run: dbus-run-session -- bash tools/linux-desktop.sh print
       - name: Sustain typing, tab switches and verified autosaves
         if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
         env:

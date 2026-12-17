@@ -107,6 +107,10 @@ def check_print_layout(chrome, html):
         if os.environ.get("RUNE_GOLDEN_REPORT_DIR") and not pdf.exists():
             with pdf.open("xb") as report:
                 report.write(target.read_bytes())
+    check_pdf(data)
+
+
+def check_pdf(data):
     pages = ET.fromstring(data).findall(".//{*}page")
     check(len(pages) == len(GOLDEN["pdfPages"]), f"Unexpected PDF page count {len(pages)}")
     text = []
@@ -212,6 +216,10 @@ def check_epub(path):
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
+    if directory.is_file() and directory.suffix == ".pdf":
+        check_pdf(subprocess.check_output(["pdftotext", "-bbox", str(directory), "-"], timeout=30))
+        print("Verified native PDF print layout")
+        sys.exit(0)
     for extension, verify in [("html", check_html), ("docx", check_docx), ("epub", check_epub)]:
         verify(directory / f'{GOLDEN["title"]}.{extension}')
         print("Verified", extension.upper())
