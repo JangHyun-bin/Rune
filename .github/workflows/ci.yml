@@ -160,6 +160,12 @@ jobs:
         if: matrix.os != 'linux'
         run: npm run test:e2e:workbench
 
+      - name: Benchmark 1, 5 and 10 MiB manuscripts on the isolated Mac
+        if: matrix.os == 'macos' && github.event_name == 'push'
+        env:
+          RUNE_BENCH_CADENCE: burst
+        run: npm run bench:editor
+
       - name: Verify Linux native pointer boundary
         if: matrix.os == 'linux'
         env:
