@@ -1,0 +1,26 @@
+import { mkdirSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+import { withEditorFixture } from "./editor-fixture.mjs";
+
+await withEditorFixture(async ({ folder, source, state, recovery, launch }) => {
+  mkdirSync(join(folder, "Part"));
+  writeFileSync(source, "# Original\r\n\r\n[More](Part/other.MARKDOWN)\r\n");
+  writeFileSync(join(folder, "Part", "other.MARKDOWN"), "[Chapter](../chapter.md)");
+  writeFileSync(join(folder, ".rune-project.json"), JSON.stringify({
+    version: 1, title: "Example", files: ["chapter.md", "Part/other.MARKDOWN"],
+  }));
+  const incompatible = JSON.stringify({ version: 19, draft: "Keep this version intact." });
+  writeFileSync(recovery, incompatible);
+
+  await launch("editor.smoke.mjs", "edit");
+  const copies = readdirSync(state).filter((name) => name.startsWith("hot-exit-unrecognized-"));
+  assert.equal(copies.length, 1);
+  assert.equal(readFileSync(join(state, copies[0]), "utf8"), incompatible);
+  assert.equal(readFileSync(source, "utf8"), "# External\r\n");
+  const pending = JSON.parse(readFileSync(recovery, "utf8"));
+  assert.ok(pending.panes.some((pane) => pane.tabs.some((tab) => tab.currentText.includes("Local draft"))));
+  await launch("editor.smoke.mjs", "restore");
+  assert.equal(readFileSync(source, "utf8"), "# External\r\n");
+  assert.equal(readFileSync(join(state, copies[0]), "utf8"), incompatible);
+});

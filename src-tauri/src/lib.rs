@@ -86,6 +86,11 @@ pub fn run() {
     #[cfg(all(feature = "webdriver", target_os = "linux"))]
     assert_ne!(unsafe { XInitThreads() }, 0, "failed to initialize Xlib threads");
 
+    #[cfg(all(feature = "webdriver", target_os = "linux"))]
+    if let Some(path) = std::env::var_os("RUNE_WDIO_PID_PATH") {
+        std::fs::write(path, std::process::id().to_string()).expect("write test process ID");
+    }
+
     let initial = file_from_args(&std::env::args().collect::<Vec<_>>());
 
     #[allow(unused_mut)]

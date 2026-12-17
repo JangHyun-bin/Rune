@@ -115,6 +115,21 @@ jobs:
           VITE_NATIVE_DOCKING: "1"
         run: npm run tauri -- build --debug --no-bundle --features webdriver --config src-tauri/tauri.smoke.conf.json
 
+      - name: Verify editor saves, tab drags, publication and crash recovery
+        if: matrix.os != 'linux'
+        env:
+          RUNE_EDITOR_NATIVE_POINTER: "1"
+        run: npm run test:e2e:editor
+
+      - name: Verify editor saves, tab drags, publication and crash recovery on Linux
+        if: matrix.os == 'linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          RUNE_EDITOR_NATIVE_POINTER: "1"
+        run: xvfb-run -a bash tools/run-xvfb-smoke.sh test:e2e:editor
+
       - name: Verify actual-pointer Workbench docking
         if: matrix.os != 'linux'
         run: npm run test:e2e:workbench
@@ -125,7 +140,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-        run: xvfb-run -a sh -c 'openbox >"${RUNNER_TEMP}/rune-openbox.log" 2>&1 & npm run test:e2e:native-drag:linux'
+        run: xvfb-run -a bash tools/run-xvfb-smoke.sh test:e2e:native-drag:linux
 
       - name: Record hosted Linux cross-window limitation
         if: matrix.os == 'linux'

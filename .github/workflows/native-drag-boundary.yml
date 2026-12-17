@@ -15,6 +15,7 @@ on:
       - "src-tauri/Cargo.lock"
       - "src-tauri/tauri.smoke.conf.json"
       - "e2e/native-dock-drag-boundary.smoke.mjs"
+      - "tools/run-xvfb-smoke.sh"
       - ".github/workflows/native-drag-boundary.yml"
   pull_request:
     paths:
@@ -29,6 +30,7 @@ on:
       - "src-tauri/Cargo.lock"
       - "src-tauri/tauri.smoke.conf.json"
       - "e2e/native-dock-drag-boundary.smoke.mjs"
+      - "tools/run-xvfb-smoke.sh"
       - ".github/workflows/native-drag-boundary.yml"
 
 permissions:
@@ -99,4 +101,4 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-        run: xvfb-run -a sh -c 'openbox >"${RUNNER_TEMP}/rune-openbox.log" 2>&1 & npm run test:e2e:native-drag:linux'
+        run: xvfb-run -a bash tools/run-xvfb-smoke.sh test:e2e:native-drag:linux

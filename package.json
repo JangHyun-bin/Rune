@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
+    "test:e2e:editor": "node e2e/run-editor.mjs",
     "test:e2e:workbench": "wdio run wdio.conf.mjs --spec e2e/workbench.smoke.mjs && wdio run wdio.conf.mjs --spec e2e/workbench.docking.smoke.mjs && wdio run wdio.conf.mjs --spec e2e/workbench.restore.smoke.mjs",
     "test:e2e:workbench:linux": "wdio run wdio.linux.conf.mjs --spec e2e/workbench.smoke.mjs && node tools/verify-workbench-recovery-fixture.mjs && wdio run wdio.linux.conf.mjs --spec e2e/workbench.restore.smoke.mjs",
     "test:e2e:native-drag": "wdio run wdio.conf.mjs --spec e2e/native-dock-drag-boundary.smoke.mjs",

@@ -1638,7 +1638,7 @@ async function restore(): Promise<void> {
   // If Rune was launched by double-clicking Markdown files, open them in arrival order.
   const launch = await commands.takeLaunchFile();
   await nativeFileOpenQueue.drainLaunchFiles(launch.status === "ok" ? launch.data : []);
-  void checkForUpdates(false);
+  if (import.meta.env.VITE_WDIO !== "1") void checkForUpdates(false);
 }
 
 const banner = mountConflictBanner(document.getElementById("main-col")!, {
@@ -1871,7 +1871,17 @@ let workspaceRestored = false;
 void restore().then(
   () => {
     settingsSaveScheduler.enable();
-    if (import.meta.env.VITE_WDIO === "1") document.documentElement.dataset.wdioReady = "true";
+    if (import.meta.env.VITE_WDIO === "1") {
+      Object.assign(window, {
+        __RUNE_EDITOR_TEST__: {
+          view: activeView,
+          path: () => activePane().activePath(),
+          openProject: () => workbench.openView("project"),
+          openReferences: () => workbench.openView("references"),
+        },
+      });
+      document.documentElement.dataset.wdioReady = "true";
+    }
   },
   (error) => {
     settingsSaveScheduler.enable(false);
