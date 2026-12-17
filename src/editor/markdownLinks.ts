@@ -79,43 +79,76 @@ function matchesTarget(target: LinkTarget, normalizedPath: string | null, curren
     : relative === normalizedPath;
 }
 
+// A lint pass can visit hundreds of links to the same document. Index paths
+// once per pass, then only compute slugs for documents referenced by a fragment.
+function createResolver(targets: LinkTarget[], currentPath: string | null, currentMarkdown: string | null) {
+  const posix = new Map<string, LinkTarget | null>();
+  const windows = new Map<string, LinkTarget | null>();
+  const slugs = new Map<LinkTarget, Map<string, number | null>>();
+  let active: LinkTarget | null | undefined;
+  for (const target of targets) {
+    if (currentPath && samePath(target.path, currentPath)) active = active === undefined ? target : null;
+    const key = normalizeRelativePath(target.href);
+    const win = isWindowsPath(target.path);
+    const index = win ? windows : posix;
+    const name = win ? key.toLowerCase() : key;
+    index.set(name, index.has(name) ? null : target);
+  }
+
+  function lookup(path: string) {
+    const exact = posix.get(path);
+    const folded = windows.get(path.toLowerCase());
+    if (exact === undefined) return folded;
+    return folded === undefined ? exact : null;
+  }
+
+  let draft: LinkTarget | undefined;
+  return (href: string): MarkdownLinkResolution => {
+    if (/^[a-z]:[\\/]/i.test(href) || (href.startsWith("/") && !href.startsWith("//"))) {
+      return { kind: "invalid" };
+    }
+    if (/^[a-z][a-z\d+.-]*:/i.test(href) || href.startsWith("//")) return { kind: "ignored" };
+    const [rawPath, rawFragment] = href.split("#", 2);
+    let path: string;
+    let fragment: string;
+    try {
+      path = decodeURIComponent(rawPath.split("?", 1)[0]);
+      fragment = decodeURIComponent(rawFragment ?? "");
+    } catch {
+      return { kind: "invalid" };
+    }
+    const normalizedPath = path ? normalizeRelativePath(path) : null;
+    let target = normalizedPath === null ? active : lookup(normalizedPath);
+    if (target === null) return { kind: "ambiguous" };
+    if (currentPath && currentMarkdown !== null && (target ? samePath(target.path, currentPath) : !path)) {
+      draft ??= activeTarget(currentMarkdown, currentPath);
+      target = draft;
+    }
+    if (!target) return { kind: "missing" };
+    if (!fragment) return { kind: "resolved", path: target.path, line: null };
+    let lines = slugs.get(target);
+    if (!lines) {
+      lines = new Map();
+      for (const heading of target.headings) {
+        const slug = markdownHeadingSlug(heading.text);
+        lines.set(slug, lines.has(slug) ? null : heading.line);
+      }
+      slugs.set(target, lines);
+    }
+    const line = lines.get(fragment.toLocaleLowerCase());
+    if (line === undefined) return { kind: "missing" };
+    if (line === null) return { kind: "ambiguous" };
+    return { kind: "resolved", path: target.path, line };
+  };
+}
+
 export function resolveMarkdownHref(
   href: string,
   targets: LinkTarget[],
   currentPath: string | null = null,
   currentMarkdown: string | null = null,
 ): MarkdownLinkResolution {
-  if (/^[a-z]:[\\/]/i.test(href) || (href.startsWith("/") && !href.startsWith("//"))) {
-    return { kind: "invalid" };
-  }
-  if (/^[a-z][a-z\d+.-]*:/i.test(href) || href.startsWith("//")) return { kind: "ignored" };
-  const [rawPath, rawFragment] = href.split("#", 2);
-  let path: string;
-  let fragment: string;
-  try {
-    path = decodeURIComponent(rawPath.split("?", 1)[0]);
-    fragment = decodeURIComponent(rawFragment ?? "");
-  } catch {
-    return { kind: "invalid" };
-  }
-  const normalizedPath = path ? normalizeRelativePath(path) : null;
-  let matches = targets.filter((target) => matchesTarget(target, normalizedPath, currentPath));
-  if (!path && matches.length === 0 && currentPath && currentMarkdown !== null) {
-    matches = [activeTarget(currentMarkdown, currentPath)];
-  }
-  if (matches.length === 0) return { kind: "missing" };
-  if (matches.length > 1) return { kind: "ambiguous" };
-  const target = matches[0];
-  if (!fragment) return { kind: "resolved", path: target.path, line: null };
-  const sourceHeadings = currentMarkdown !== null && currentPath !== null && samePath(target.path, currentPath)
-    ? parseHeadings(currentMarkdown)
-    : target.headings;
-  const headings = sourceHeadings.filter(
-    (heading) => markdownHeadingSlug(heading.text) === fragment.toLocaleLowerCase(),
-  );
-  if (headings.length === 0) return { kind: "missing" };
-  if (headings.length > 1) return { kind: "ambiguous" };
-  return { kind: "resolved", path: target.path, line: headings[0].line };
+  return createResolver(targets, currentPath, currentMarkdown)(href);
 }
 
 export function markdownLinkCompletions(
@@ -124,7 +157,16 @@ export function markdownLinkCompletions(
   targets: LinkTarget[],
   currentPath: string | null,
 ): MarkdownLinkCompletionResult | null {
-  const before = text.slice(0, position);
+  return completeLink(text.slice(0, position), position, targets, currentPath, () => text);
+}
+
+function completeLink(
+  before: string,
+  position: number,
+  targets: LinkTarget[],
+  currentPath: string | null,
+  getText: () => string,
+): MarkdownLinkCompletionResult | null {
   const match = /\]\(<?([^\s)>]*)$/.exec(before);
   if (!match) return null;
   const value = match[1];
@@ -150,8 +192,8 @@ export function markdownLinkCompletions(
   const normalizedPath = path ? normalizeRelativePath(path) : null;
   const indexedTarget = targets.find((target) => matchesTarget(target, normalizedPath, currentPath));
   const target = indexedTarget && currentPath !== null && samePath(indexedTarget.path, currentPath)
-    ? activeTarget(text, currentPath)
-    : indexedTarget ?? (!path && currentPath ? activeTarget(text, currentPath) : undefined);
+    ? activeTarget(getText(), currentPath)
+    : indexedTarget ?? (!path && currentPath ? activeTarget(getText(), currentPath) : undefined);
   if (!target) return { from: position, options: [] };
   return {
     from: position - (value.length - hash - 1),
@@ -173,6 +215,8 @@ export function markdownLinkDiagnostics(
   targets: LinkTarget[],
   currentPath: string | null,
 ): MarkdownLinkDiagnostic[] {
+  if (!markdown.includes("](")) return [];
+  let resolve: ReturnType<typeof createResolver> | undefined;
   const diagnostics: MarkdownLinkDiagnostic[] = [];
   const cursor = markdownLanguage.parser.parse(markdown).cursor();
   do {
@@ -180,7 +224,8 @@ export function markdownLinkDiagnostics(
     const raw = markdown.slice(cursor.from, cursor.to);
     const href = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
     if (!isDocumentHref(href)) continue;
-    const resolution = resolveMarkdownHref(href, targets, currentPath, markdown);
+    resolve ??= createResolver(targets, currentPath, markdown);
+    const resolution = resolve(href);
     if (resolution.kind === "missing" || resolution.kind === "ambiguous" || resolution.kind === "invalid") {
       diagnostics.push({ from: cursor.from, to: cursor.to, href, kind: resolution.kind });
     }
@@ -189,6 +234,7 @@ export function markdownLinkDiagnostics(
 }
 
 export function markdownHrefAt(markdown: string, position: number): string | null {
+  if (!markdown.includes("](")) return null;
   const cursor = markdownLanguage.parser.parse(markdown).cursor();
   do {
     const parent = cursor.node.parent;
@@ -203,24 +249,27 @@ export function markdownHrefAt(markdown: string, position: number): string | nul
 
 export function markdownLinkExtensions(options: MarkdownLinkExtensionOptions): Extension[] {
   const openAt = (view: EditorView, position: number): boolean => {
-    const href = markdownHrefAt(view.state.doc.toString(), position);
+    const text = view.state.doc.toString();
+    const href = markdownHrefAt(text, position);
     if (!href) return false;
     const resolution = resolveMarkdownHref(
       href,
       options.getTargets(),
       options.getCurrentPath(),
-      view.state.doc.toString(),
+      text,
     );
     if (resolution.kind !== "resolved") return false;
     options.openLink(resolution.path, resolution.line);
     return true;
   };
   const complete = (context: CompletionContext) => {
-    const result = markdownLinkCompletions(
-      context.state.doc.toString(),
+    const { doc } = context.state;
+    const result = completeLink(
+      doc.sliceString(doc.lineAt(context.pos).from, context.pos),
       context.pos,
       options.getTargets(),
       options.getCurrentPath(),
+      () => doc.toString(),
     );
     if (!result) return null;
     return {

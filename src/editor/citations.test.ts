@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { CompletionContext } from "@codemirror/autocomplete";
 import type { CitationEntry } from "../project/citations";
-import { citationCompletions, citationDiagnostics } from "./citations";
+import { citationCompletionSource, citationCompletions, citationDiagnostics } from "./citations";
 
 const entries: CitationEntry[] = [
   { key: "kim2025", type: "article", sourcePath: "refs.bib", fields: { author: "Kim, Mina", title: "Rune Study", year: "2025" } },
@@ -9,6 +11,14 @@ const entries: CitationEntry[] = [
 ];
 
 describe("citation editor UX", () => {
+  it("maps line-local completion ranges to the whole document", async () => {
+    const state = EditorState.create({ doc: "이전 줄\n\nClaim [@ki" });
+    const context = new CompletionContext(state, state.doc.length, false);
+    const result = await citationCompletionSource(() => entries)(context);
+    expect(result?.from).toBe(state.doc.length - 2);
+    expect(result?.options[0].label).toBe("kim2025");
+  });
+
   it("completes keys after @ only inside an open Pandoc citation group", () => {
     const markdown = "Claim [see @ki";
     expect(citationCompletions(markdown, markdown.length, entries)).toEqual({

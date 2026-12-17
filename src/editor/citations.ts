@@ -24,7 +24,7 @@ export function citationCompletions(
   position: number,
   entries: CitationEntry[],
 ): CitationCompletionResult | null {
-  if (markdown.slice(position).startsWith("]")) return null;
+  if (markdown[position] === "]") return null;
   const lineStart = markdown.lastIndexOf("\n", position - 1) + 1;
   const before = markdown.slice(lineStart, position);
   const bracket = before.lastIndexOf("[");
@@ -58,9 +58,10 @@ export function citationDiagnostics(markdown: string, entries: CitationEntry[]):
 
 export function citationCompletionSource(getEntries: () => CitationEntry[]): CompletionSource {
   return (context: CompletionContext) => {
-    const result = citationCompletions(context.state.doc.toString(), context.pos, getEntries());
+    const line = context.state.doc.lineAt(context.pos);
+    const result = citationCompletions(line.text, context.pos - line.from, getEntries());
     return result ? {
-      from: result.from,
+      from: line.from + result.from,
       options: result.options.map((option) => ({ ...option, type: "reference" })),
     } : null;
   };

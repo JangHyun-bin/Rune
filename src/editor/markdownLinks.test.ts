@@ -14,6 +14,22 @@ const targets: LinkTarget[] = [
 ];
 
 describe("Markdown link resolution", () => {
+  it("checks local and external fragments independently across repeated links", () => {
+    const markdown = [
+      "# Draft", "[a](#draft) [b](#draft) [c](#lost)", "[guide](../guide.md#getting-started)",
+      "[d](../guide.md#draft) [e](../guide.md#getting-started)", "[f](\nmissing.md)",
+    ].join("\n");
+    expect(markdownLinkDiagnostics(markdown, targets, "C:\\work\\sub\\draft.md").map(({ href }) => href))
+      .toEqual(["#lost", "../guide.md#draft", "missing.md"]);
+    expect(markdownLinkDiagnostics("Text [guide][ref]\n\n[ref]: guide.md", [], null)).toEqual([]);
+  });
+
+  it("keeps ambiguous normalized file names distinct from missing targets", () => {
+    const collision = { ...targets[0], href: "../GUIDE.md", path: "C:\\other\\guide.md" };
+    const result = markdownLinkDiagnostics("[A](../guide.md) [B](missing.md)", [...targets, collision], null);
+    expect(result.map(({ kind }) => kind)).toEqual(["ambiguous", "missing"]);
+  });
+
   it("resolves a relative document link and heading from the workspace index", () => {
     expect(resolveMarkdownHref("../guide.md#getting-started", targets)).toEqual({
       kind: "resolved",
