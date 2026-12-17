@@ -9,6 +9,8 @@ on:
       - ".github/workflows/package-check.yml"
       - ".github/workflows/release.yml"
       - "tools/verify-version.mjs"
+      - "tools/*-release.py"
+      - "RELEASE_NOTES.md"
       - "tools/verify-production.mjs"
       - "tools/verify-*-package*.sh"
       - "tools/verify-windows-packages.ps1"
