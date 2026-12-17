@@ -3,15 +3,6 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static PUBLISH_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-const DOCX_FILTER: &str = r##"function Link(link)
-  if link.target:sub(1, 1) == "#" then
-    return link.content
-  end
-end
-"##;
 
 pub fn pandoc_available() -> bool {
     Command::new("pandoc")
@@ -40,10 +31,12 @@ fn run_pandoc(input: &Path, output: &Path, format: &str) -> Result<(), String> {
         .arg(input)
         .arg("--from=html")
         .arg(format!("--to={format}"));
-    if format == "docx" {
-        let filter = parent.join("rune-docx.lua");
-        fs::write(&filter, DOCX_FILTER)
-            .map_err(|error| format!("write Pandoc DOCX filter failed: {error}"))?;
+    if format == "epub" {
+        command.arg("--mathml");
+    } else if format == "docx" {
+        let filter = parent.join("page-break.lua");
+        fs::write(&filter, include_str!("page-break.lua"))
+            .map_err(|error| format!("write Pandoc page break filter failed: {error}"))?;
         command.arg("--lua-filter").arg(filter);
     }
     let result = command.arg("--output").arg(output).output();
@@ -76,8 +69,11 @@ fn publish_external_with<F>(
 where
     F: FnOnce(&Path, &Path, &str) -> Result<(), String>,
 {
-    let canonical_root = fs_ops::validate_publish_output(root, path, &["docx", "epub"], protected_paths)?;
-    let parent = path.parent().ok_or_else(|| format!("invalid publish path: {}", path.display()))?;
+    let canonical_root =
+        fs_ops::validate_publish_output(root, path, &["docx", "epub"], protected_paths)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("invalid publish path: {}", path.display()))?;
     let stem = path
         .file_stem()
         .and_then(|value| value.to_str())
@@ -88,69 +84,72 @@ where
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
         .ok_or_else(|| format!("invalid publish filename: {}", path.display()))?;
-    let sequence = PUBLISH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let transient = format!(".rune-pandoc-{stem}-{}-{sequence}", std::process::id());
-    let staging = parent.join(format!("{transient}.input"));
-    let temporary = parent.join(format!("{transient}.output"));
-    let backup = parent.join(format!("{transient}.backup"));
-
-    fs::create_dir(&staging)
-        .map_err(|error| format!("create Pandoc staging failed '{}': {error}", staging.display()))?;
-    let result = (|| -> Result<(), String> {
-        let input = staging.join("input.html");
-        fs::write(&input, html)
-            .map_err(|error| format!("write Pandoc input failed '{}': {error}", input.display()))?;
-        let asset_root = staging.join(format!("{stem}.assets"));
-        for asset in assets {
-            let relative = fs_ops::safe_relative_asset_path(&asset.relative_path)?;
-            let source = Path::new(&asset.source_path);
-            if !source.is_file() {
-                return Err(format!("publish asset is not a readable file: {}", source.display()));
-            }
-            let canonical_source = fs::canonicalize(source)
-                .map_err(|error| format!("resolve publish asset failed '{}': {error}", source.display()))?;
-            if !canonical_source.starts_with(&canonical_root) {
-                return Err(format!("publish asset is outside workspace: {}", source.display()));
-            }
-            let target = asset_root.join(relative);
-            if let Some(directory) = target.parent() {
-                fs::create_dir_all(directory).map_err(|error| {
-                    format!("create Pandoc asset directory failed '{}': {error}", directory.display())
-                })?;
-            }
-            fs::copy(source, &target).map_err(|error| {
-                format!("copy Pandoc asset failed '{}' -> '{}': {error}", source.display(), target.display())
+    let staging = tempfile::Builder::new()
+        .prefix(".rune-pandoc-")
+        .tempdir_in(parent)
+        .map_err(|error| format!("create Pandoc staging failed: {error}"))?;
+    let input = staging.path().join("input.html");
+    // Close the temporary handle before Pandoc opens the file on Windows.
+    let temporary = tempfile::NamedTempFile::new_in(staging.path())
+        .map_err(|error| format!("create Pandoc output failed: {error}"))?
+        .into_temp_path();
+    fs::write(&input, html)
+        .map_err(|error| format!("write Pandoc input failed '{}': {error}", input.display()))?;
+    let asset_root = staging.path().join(format!("{stem}.assets"));
+    for asset in assets {
+        let relative = fs_ops::safe_relative_asset_path(&asset.relative_path)?;
+        let source = Path::new(&asset.source_path);
+        if !source.is_file() {
+            return Err(format!(
+                "publish asset is not a readable file: {}",
+                source.display()
+            ));
+        }
+        let canonical_source = fs::canonicalize(source).map_err(|error| {
+            format!(
+                "resolve publish asset failed '{}': {error}",
+                source.display()
+            )
+        })?;
+        if !canonical_source.starts_with(&canonical_root) {
+            return Err(format!(
+                "publish asset is outside workspace: {}",
+                source.display()
+            ));
+        }
+        let target = asset_root.join(relative);
+        if let Some(directory) = target.parent() {
+            fs::create_dir_all(directory).map_err(|error| {
+                format!(
+                    "create Pandoc asset directory failed '{}': {error}",
+                    directory.display()
+                )
             })?;
         }
+        fs::copy(source, &target).map_err(|error| {
+            format!(
+                "copy Pandoc asset failed '{}' -> '{}': {error}",
+                source.display(),
+                target.display()
+            )
+        })?;
+    }
 
-        converter(&input, &temporary, &format)?;
-        let output_metadata = fs::metadata(&temporary)
-            .map_err(|error| format!("Pandoc did not create an output file: {error}"))?;
-        if !output_metadata.is_file() || output_metadata.len() == 0 {
-            return Err("Pandoc created an empty output file.".into());
-        }
+    converter(&input, &temporary, &format)?;
+    let output_metadata = fs::metadata(&temporary)
+        .map_err(|error| format!("Pandoc did not create an output file: {error}"))?;
+    if !output_metadata.is_file() || output_metadata.len() == 0 {
+        return Err("Pandoc created an empty output file.".into());
+    }
 
-        if path.exists() {
-            fs::rename(path, &backup)
-                .map_err(|error| format!("backup previous publication failed: {error}"))?;
-        }
-        if let Err(error) = fs::rename(&temporary, path) {
-            if backup.exists() {
-                fs::rename(&backup, path)
-                    .map_err(|restore| format!("promote Pandoc output failed: {error}; restore failed: {restore}"))?;
-            }
-            return Err(format!("promote Pandoc output failed: {error}"));
-        }
-        if backup.exists() {
-            fs::remove_file(&backup)
-                .map_err(|error| format!("remove previous publication backup failed: {error}"))?;
-        }
-        Ok(())
-    })();
-
-    let _ = fs::remove_file(&temporary);
-    let _ = fs::remove_dir_all(&staging);
-    result
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&temporary)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("sync Pandoc output failed: {error}"))?;
+    temporary
+        .persist(path)
+        .map_err(|error| format!("promote Pandoc output failed: {error}"))
 }
 
 #[cfg(test)]
@@ -175,14 +174,34 @@ mod tests {
         let output = dir.path().join("Book.docx");
         fs::write(&output, b"old").unwrap();
 
-        publish_external_with(dir.path(), &output, "<h1>Book</h1>", &[], &[], |input, target, format| {
-            assert_eq!(fs::read_to_string(input).unwrap(), "<h1>Book</h1>");
-            assert_eq!(format, "docx");
-            fs::write(target, b"new").map_err(|error| error.to_string())
-        })
+        publish_external_with(
+            dir.path(),
+            &output,
+            "<h1>Book</h1>",
+            &[],
+            &[],
+            |input, target, format| {
+                assert_eq!(fs::read_to_string(input).unwrap(), "<h1>Book</h1>");
+                assert_eq!(format, "docx");
+                fs::write(target, b"new").map_err(|error| error.to_string())
+            },
+        )
         .unwrap();
 
         assert_eq!(fs::read(&output).unwrap(), b"new");
+        assert!(transient_paths(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn an_empty_conversion_does_not_displace_an_existing_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("Book.docx");
+        fs::write(&output, b"original").unwrap();
+
+        let result = publish_external_with(dir.path(), &output, "book", &[], &[], |_, _, _| Ok(()));
+
+        assert!(result.unwrap_err().contains("empty output"));
+        assert_eq!(fs::read(&output).unwrap(), b"original");
         assert!(transient_paths(dir.path()).is_empty());
     }
 
@@ -192,9 +211,10 @@ mod tests {
         let output = dir.path().join("Book.epub");
         fs::write(&output, b"old").unwrap();
 
-        let result = publish_external_with(dir.path(), &output, "<h1>Book</h1>", &[], &[], |_, _, _| {
-            Err("conversion failed".into())
-        });
+        let result =
+            publish_external_with(dir.path(), &output, "<h1>Book</h1>", &[], &[], |_, _, _| {
+                Err("conversion failed".into())
+            });
 
         assert_eq!(result.unwrap_err(), "conversion failed");
         assert_eq!(fs::read(&output).unwrap(), b"old");
@@ -249,8 +269,13 @@ mod tests {
             &[],
             |input, target, format| {
                 assert_eq!(format, "epub");
-                assert!(fs::read_to_string(input).unwrap().contains("Book.assets/doc-1/cover.png"));
-                assert_eq!(fs::read(input.parent().unwrap().join("Book.assets/doc-1/cover.png")).unwrap(), b"image");
+                assert!(fs::read_to_string(input)
+                    .unwrap()
+                    .contains("Book.assets/doc-1/cover.png"));
+                assert_eq!(
+                    fs::read(input.parent().unwrap().join("Book.assets/doc-1/cover.png")).unwrap(),
+                    b"image"
+                );
                 fs::write(target, b"epub").map_err(|error| error.to_string())
             },
         )
@@ -324,10 +349,8 @@ mod tests {
                     "EPUB chapter link target is missing: {roundtrip}"
                 );
             } else {
-                assert!(
-                    !roundtrip.contains("href=\"#chapter-two\""),
-                    "DOCX kept an unsupported internal link: {roundtrip}"
-                );
+                // Pandoc regenerates heading IDs while reading DOCX. The golden
+                // verifier checks the saved Word bookmarks and anchors directly.
                 assert!(roundtrip.contains("다음 장으로 이동"));
             }
             assert!(fs::read_dir(&extracted).unwrap().next().is_some());

@@ -25,6 +25,16 @@ import {
 } from "./projectExport";
 
 describe("project HTML assembly", () => {
+  it("uses the renderer's actual heading IDs for Setext headings and nested fences", async () => {
+    const { html } = await buildProjectPublication(createProject("Book", ["a.md"]), [
+      { path: "a.md", markdown: "Part\n====\n\n~~~~\n~~~\n# Phantom\n~~~~\n\n  ## Part\n# Part-2" },
+    ], { tableOfContents: true });
+    const toc = html.match(/<nav .*?<\/nav>/s)![0];
+    expect(toc).not.toContain("Phantom");
+    const ids = [...toc.matchAll(/href="#([^"]+)"/g)].map(([, id]) => id);
+    expect(ids).toEqual(["doc-1-part", "doc-1-part-2", "doc-1-part-2-2"]);
+    for (const id of ids) expect(html.split('id="' + id + '"')).toHaveLength(2);
+  });
   it("renders linked citations and one first-use ordered references list without changing source Markdown", async () => {
     const library: CitationLibrary = {
       duplicates: [],

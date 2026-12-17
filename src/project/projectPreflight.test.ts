@@ -144,6 +144,17 @@ describe("project preflight", () => {
     ]);
   });
 
+  it("counts only definitions that the publisher uses, retaining source line numbers", async () => {
+    readFile.mockResolvedValue({ status: "ok", data: [
+      "---", "[^note]: hidden", "---", "~~~", "[^note]: sample", "~~~",
+      "[^note]: First", "[^note]: Second",
+    ].join("\r\n") });
+    const diagnostics = await preflightProject(createProject("Book", ["a.md"]), "C:\\book", files);
+    expect(diagnostics.map(({ kind, line }) => [kind, line])).toEqual([
+      ["duplicateFootnoteId", 7], ["duplicateFootnoteId", 8],
+    ]);
+  });
+
   it("reports links to workspace documents excluded from the project", async () => {
     readFile.mockResolvedValue({ status: "ok", data: "[Excluded](b.md)" });
 

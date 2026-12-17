@@ -1,0 +1,17 @@
+<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" class="in-text">
+  <info>
+    <title>Rune publication fixture</title>
+    <id>https://example.org/rune-fixture</id>
+    <updated>2026-01-01T00:00:00Z</updated>
+  </info>
+  <citation>
+    <layout prefix="(" suffix=")" delimiter=", ">
+      <text variable="citation-number"/>
+      <text term="and" prefix=" "/>
+      <text variable="locator" prefix=" "/>
+    </layout>
+  </citation>
+  <bibliography>
+    <layout><text variable="title" font-style="italic"/></layout>
+  </bibliography>
+</style>

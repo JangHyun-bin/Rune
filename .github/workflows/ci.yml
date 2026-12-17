@@ -85,6 +85,7 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
             librsvg2-dev \
+            pandoc \
             webkit2gtk-driver \
             patchelf \
             build-essential \
@@ -102,6 +103,14 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
+
+      - name: Install Pandoc on macOS
+        if: matrix.os == 'macos'
+        run: brew install pandoc
+
+      - name: Install Pandoc on Windows
+        if: matrix.os == 'windows'
+        run: choco install pandoc --no-progress -y
 
       - name: Install tauri-driver
         if: matrix.os == 'linux'
@@ -129,6 +138,18 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
           RUNE_EDITOR_NATIVE_POINTER: "1"
         run: xvfb-run -a bash tools/run-xvfb-smoke.sh test:e2e:editor
+
+      - name: Verify real HTML, Word and EPUB publications
+        if: matrix.os != 'linux'
+        run: npm run test:e2e:publication
+
+      - name: Verify real HTML, Word and EPUB publications on Linux
+        if: matrix.os == 'linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: xvfb-run -a bash tools/run-xvfb-smoke.sh test:e2e:publication
 
       - name: Verify actual-pointer Workbench docking
         if: matrix.os != 'linux'

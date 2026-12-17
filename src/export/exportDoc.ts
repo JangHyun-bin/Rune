@@ -9,8 +9,21 @@ import {
 } from "./publicationAssets";
 import { commands } from "../ipc/bindings";
 import { save } from "@tauri-apps/plugin-dialog";
-import katexCss from "katex/dist/katex.min.css?inline";
+import katexCss from "katex/dist/katex.min.css?raw";
 import hljsCss from "highlight.js/styles/github.css?inline";
+
+const mathFonts = import.meta.glob<string>("../../node_modules/katex/dist/fonts/*.woff2", {
+  eager: true, query: "?inline", import: "default",
+});
+
+function mathStyles(body: string): string {
+  if (!body.includes('class="katex"')) return "";
+  return katexCss.replace(/src:url\(fonts\/([^)]*\.woff2)\)[^}]+/g, (_match, name: string) => {
+    const font = mathFonts[`../../node_modules/katex/dist/fonts/${name}`];
+    if (!font) throw new Error(`Missing KaTeX font: ${name}`);
+    return `src:url("${font}") format("woff2")`;
+  });
+}
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c] as string));
@@ -33,6 +46,7 @@ export function documentLanguage(markdown: string): string | undefined {
 }
 
 export interface HtmlDocumentOptions {
+  forPandoc?: boolean;
   language?: string;
   theme?: "default" | "serif";
   pageSize?: "A4" | "Letter";
@@ -54,9 +68,11 @@ export function buildHtmlDocument(title: string, body: string, options: HtmlDocu
   const family = options.theme === "serif"
     ? "Georgia,'Times New Roman','Noto Serif KR',serif"
     : "'Pretendard Variable',Pretendard,-apple-system,system-ui,'Apple SD Gothic Neo',sans-serif";
-  return `<!doctype html><html lang="${validLanguage(options.language) ?? getLocale()}"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>${meta("author", options.metadata?.author)}${meta("description", options.metadata?.subject)}
+  const head = `<!doctype html><html lang="${validLanguage(options.language) ?? getLocale()}"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>${meta("author", options.metadata?.author)}${meta("description", options.metadata?.subject)}`;
+  if (options.forPandoc) return `${head}</head><body>${body}</body></html>`;
+  return `${head}
 <style>
-${katexCss}
+${mathStyles(body)}
 ${hljsCss}
 :root{color-scheme:light}
 body{font-family:${family};max-width:760px;margin:40px auto;padding:0 24px;line-height:1.7;color:#1a1a1a;background:#fff}

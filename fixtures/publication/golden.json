@@ -1,0 +1,16 @@
+{
+  "title": "Rune sample",
+  "author": "Rune Studio",
+  "subject": "Reading & writing",
+  "noteText": ["표본은 원고 세 편.", "표본은 원고 세 편.", "This note belongs to the second chapter."],
+  "language": "ko-KR",
+  "chapters": [["intro.md", "ko-KR"], ["notes.md", "en-US"]],
+  "headings": ["doc-1-첫-장", "doc-2-results", "doc-2-workflow"],
+  "citations": ["(1 et 42)", "(1 et 47)"],
+  "reference": "Writing Across Languages",
+  "footnotes": ["fn-doc-1-one", "fn-doc-2-one"],
+  "text": ["첫 장", "123.45", "표본은 원고 세 편.", "code 안의 예제", "[@example]", "Results", "Workflow", "This note belongs to the second chapter."],
+  "excluded": ["원고 전용 제목", "[!rune-cite-", "__RUNE_PROJECT_ASSET_", "[@han2025", "flowchart LR"],
+  "image": "Rune%20sample.assets/doc-1/asset-1-cover%20A.png",
+  "print": ["size:A4", "margin:16mm 17mm 18mm 19mm", "break-before:page"]
+}

@@ -43,11 +43,25 @@ describe("export markdown render", () => {
     const html = mdRender("Text with a note[^first].\n\n[^first]: Foot note text.");
 
     expect(html).toContain('id="fnref-first"');
+    expect(html).toContain('role="doc-noteref"');
+    expect(html).toContain('role="doc-backlink"');
     expect(html).toContain('href="#fn-first"');
     expect(html).toContain('class="footnotes"');
     expect(html).toContain('id="fn-first"');
     expect(html).toContain("Foot note text.");
     expect(html).not.toContain("[^first]:");
+  });
+
+  it("leaves examples in fenced and indented code intact beside a real note", () => {
+    const html = mdRender([
+      "Note[^same]", "", "[^same]: first", "    continued", "",
+      "~~~~", "[^same]: fenced", "~~~", "[^same]: still fenced", "~~~~", "",
+      "    [^same]: indented", "", "\t[^same]: tab indented",
+    ].join("\r\n"));
+    expect(html).toContain("first\ncontinued");
+    for (const example of ["fenced", "still fenced", "indented", "tab indented"]) {
+      expect(html).toContain("[^same]: " + example);
+    }
   });
 
   it("keeps repeated footnote reference ids unique", () => {

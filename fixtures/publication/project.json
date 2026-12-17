@@ -1,0 +1,17 @@
+{
+  "version": 2,
+  "title": "Rune sample",
+  "files": ["intro.md", "notes.md"],
+  "bibliography": ["sources.bib"],
+  "publishing": {
+    "profiles": [{
+      "id": "review", "name": "Review", "format": "html",
+      "outputDirectory": "exports", "theme": "serif", "pageSize": "A4",
+      "margins": { "top": 16, "right": 17, "bottom": 18, "left": 19 },
+      "tableOfContents": true, "tableOfContentsDepth": 2, "pageBreakDocuments": true,
+      "metadata": { "author": "Rune Studio", "subject": "Reading & writing" },
+      "csl": "compact.csl", "citationLocale": "fr-FR"
+    }],
+    "activeProfileId": "review", "lastSuccessfulProfileId": null
+  }
+}

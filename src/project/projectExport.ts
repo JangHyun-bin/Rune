@@ -4,9 +4,8 @@ import {
 } from "../export/publicationAssets";
 export { materializeProjectHtml, materializeProjectHtmlForOutput, type ProjectPublication, type ProjectAsset } from "../export/publicationAssets";
 import { buildHtmlDocument, documentLanguage, type HtmlDocumentOptions } from "../export/exportDoc";
-import { renderBody } from "../export/render";
+import { renderBody, type RenderedHeading } from "../export/render";
 import { markdownHeadingSlug } from "../editor/markdownLinks";
-import { parseHeadings } from "../editor/outline";
 import type { CitationOutput } from "../ipc/bindings";
 import { activePublishingProfile, type ProjectOutputFormat, type RuneProject } from "./project";
 import {
@@ -52,6 +51,7 @@ interface DocumentContext {
   index: number;
   sectionId: string;
   idPrefix: string;
+  headings: RenderedHeading[];
 }
 
 function escapeHtml(value: string): string {
@@ -81,24 +81,9 @@ function isMarkdownPath(path: string): boolean {
   return path === "" || /\.(md|markdown)$/i.test(path);
 }
 
-function headingLinks(context: DocumentContext, depth: number): { level: number; text: string; id: string }[] {
-  const counts = new Map<string, number>();
-  return parseHeadings(context.document.markdown).flatMap((heading) => {
-    const base = markdownHeadingSlug(heading.text) || "section";
-    const count = (counts.get(base) ?? 0) + 1;
-    counts.set(base, count);
-    if (heading.level > depth) return [];
-    return [{
-      level: heading.level,
-      text: heading.text,
-      id: `${context.idPrefix}${base}${count === 1 ? "" : `-${count}`}`,
-    }];
-  });
-}
-
 function buildTableOfContents(contexts: DocumentContext[], depth: number): string {
   const items = contexts.flatMap((context) => {
-    const headings = headingLinks(context, depth);
+    const headings = context.headings.filter((heading) => heading.level <= depth);
     if (headings.length === 0) {
       return [`<li class="toc-entry toc-level-1"><a href="#${context.sectionId}">${escapeHtml(context.document.path)}</a></li>`];
     }
@@ -193,7 +178,7 @@ export async function buildProjectPublication(
   const contexts = project.files.map((path, index): DocumentContext => {
     const document = byPath.get(path);
     if (!document) throw new Error(`Missing project document: ${path}`);
-    return { document, index, sectionId: `doc-${index + 1}`, idPrefix: `doc-${index + 1}-` };
+    return { document, index, headings: [], sectionId: `doc-${index + 1}`, idPrefix: `doc-${index + 1}-` };
   });
   const exactContexts = new Map(contexts.map((context) => [pathKey(context.document.path, false), context]));
   const windowsContexts = new Map(contexts.map((context) => [pathKey(context.document.path, true), context]));
@@ -230,16 +215,20 @@ export async function buildProjectPublication(
     const formatted = citations?.document(context.document.markdown);
     const body = await renderBody(formatted?.markdown ?? context.document.markdown, {
       idPrefix: context.idPrefix, rewriteHref, citationHtml: formatted?.citationHtml,
+      onHeading: (heading) => context.headings.push(heading),
+      embedDiagrams: options.forPandoc,
     });
     const lang = documentLanguage(context.document.markdown);
     language ??= lang;
     const langAttribute = lang ? ` lang="${lang}"` : "";
-    sections.push(`<section id="${context.sectionId}" class="project-document" data-project-file="${escapeAttribute(context.document.path)}"${langAttribute}>${body}</section>`);
+    const pageBreak = options.forPandoc && context.index > 0 && options.pageBreakDocuments !== false;
+    const classes = pageBreak ? "project-document rune-break-before" : "project-document";
+    sections.push(`<section id="${context.sectionId}" class="${classes}" data-project-file="${escapeAttribute(context.document.path)}"${langAttribute}>${body}</section>`);
   }
 
   const tocDepth = Math.max(1, Math.min(6, Math.trunc(options.tableOfContentsDepth ?? 3)));
   const toc = options.tableOfContents ? buildTableOfContents(contexts, tocDepth) : "";
-  const title = `<header class="project-title"><h1>${escapeHtml(project.title)}</h1></header>`;
+  const title = options.forPandoc ? "" : `<header class="project-title"><h1>${escapeHtml(project.title)}</h1></header>`;
   return {
     html: buildHtmlDocument(project.title, `${title}${toc}${sections.join("\n")}${citations?.endMatter() ?? ""}`, { ...options, language }),
     assets,

@@ -1,5 +1,5 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
-import { markdownFootnoteId } from "../export/render";
+import { footnoteDefinitions } from "../export/render";
 import { commands, type LinkTarget, type CitationOutput, type StyledCitation } from "../ipc/bindings";
 import { markdownHeadingSlug, resolveMarkdownHref } from "../editor/markdownLinks";
 import { parseHeadings } from "../editor/outline";
@@ -183,13 +183,6 @@ function hasDocumentTarget(
   }
   const target = targets.get(pathKey(path));
   return !!target && resolveMarkdownHref(fragment, [target], target.path).kind === "resolved";
-}
-
-function footnoteDefinitions(markdown: string): { id: string; line: number }[] {
-  return markdown.split(/\r?\n/).flatMap((line, index) => {
-    const match = line.match(/^[ \t]{0,3}\[\^([^\]\n]+)\]:/);
-    return match ? [{ id: markdownFootnoteId(match[1].trim()), line: index + 1 }] : [];
-  });
 }
 
 function duplicateIdDiagnostics(

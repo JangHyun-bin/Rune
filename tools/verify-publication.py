@@ -1,0 +1,162 @@
+"""Compare the contents of real Rune exports, ignoring ZIP times and generated IDs."""
+from base64 import b64decode
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import posixpath
+import re
+import sys
+from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+GOLDEN = json.loads((ROOT / "fixtures/publication/golden.json").read_text(encoding="utf-8"))
+COVER = (ROOT / "src-tauri/icons/32x32.png").read_bytes()
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+DC = "{http://purl.org/dc/elements/1.1/}"
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def check_content(text, kind):
+    # Word and syntax highlighting may split one visible phrase over many runs.
+    compact = "".join(text.split())
+    for item in GOLDEN["text"] + GOLDEN["citations"] + ["[^demo]:"]:
+        check("".join(item.split()) in compact, f"{kind} omitted {item!r}")
+    for item in GOLDEN["excluded"]:
+        check("".join(item.split()) not in compact, f"{kind} leaked {item!r}")
+    check(compact.count("".join(GOLDEN["reference"].split())) == 1, f"{kind} bibliography mismatch")
+
+
+class Document(HTMLParser):
+    def __init__(self, source):
+        super().__init__()
+        self.tags = []
+        self.body = []
+        self.in_body = self.in_style = False
+        self.feed(source)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+        if tag == "body":
+            self.in_body = True
+        if tag == "style":
+            self.in_style = True
+
+    def handle_endtag(self, tag):
+        if tag == "body":
+            self.in_body = False
+        if tag == "style":
+            self.in_style = False
+
+    def handle_data(self, data):
+        if self.in_body and not self.in_style:
+            self.body.append(data)
+
+    def select(self, name):
+        return [attrs for tag, attrs in self.tags if tag == name]
+
+
+def check_html(path):
+    source = path.read_text(encoding="utf-8")
+    doc = Document(source)
+    check_content("".join(doc.body), "HTML")
+    check(doc.select("html")[0]["lang"] == GOLDEN["language"], "HTML language")
+    check(f'<title>{GOLDEN["title"]}</title>' in source, "HTML title")
+    chapters = [[s["data-project-file"], s["lang"]] for s in doc.select("section") if "data-project-file" in s]
+    check(chapters == GOLDEN["chapters"], f"Wrong chapter order or language {chapters}")
+    ids = [attrs["id"] for tag, attrs in doc.tags if "id" in attrs]
+    check(len(ids) == len(set(ids)), "Duplicate HTML IDs")
+    anchors = [a["href"][1:] for a in doc.select("a") if a.get("href", "").startswith("#")]
+    check(not set(anchors) - set(ids), f"Broken HTML links {set(anchors) - set(ids)}")
+    check(anchors[:3] == GOLDEN["headings"], "HTML table of contents")
+    check(all(anchors.count(h) == 2 for h in GOLDEN["headings"][:2]), "Missing cross-chapter links")
+    check([anchors.count(h) for h in GOLDEN["footnotes"]] == [2, 1], "HTML repeated footnotes")
+    check(sum(a.get("role") == "doc-backlink" for a in doc.select("a")) == 3, "HTML backlinks")
+    check(len(doc.select("table")) == len(doc.select("math")) == len(doc.select("svg")) == 1,
+          "Expected one table, one equation and one diagram")
+    check([img["src"] for img in doc.select("img")] == [GOLDEN["image"]], "HTML asset URL")
+    check((path.parent / unquote(GOLDEN["image"])).read_bytes() == COVER, "HTML cover bytes")
+    for rule in GOLDEN["print"]:
+        check(rule in source, f"Missing print rule {rule}")
+    fonts = re.findall(r'data:font/woff2;base64,([a-zA-Z0-9+/=]+)', source)
+    check(fonts and all(b64decode(font, validate=True).startswith(b"wOF2") for font in fonts), "HTML fonts")
+    check(not re.search(r'url\([^)]*KaTeX_', source), "HTML refers to app fonts")
+
+
+def check_archive(archive, metadata):
+    check(archive.testzip() is None, "Corrupted archive")
+    for tag, expected in [("title", GOLDEN["title"]), ("language", GOLDEN["language"]),
+                          ("creator", GOLDEN["author"]), ("description", GOLDEN["subject"])]:
+        check(metadata.findtext(".//" + DC + tag) == expected, f"Invalid {tag} in {archive.filename}")
+    pngs = [name for name in archive.namelist() if name.endswith(".png")]
+    check(any(archive.read(name) == COVER for name in pngs), f"Missing cover in {archive.filename}")
+    diagrams = [name for name in archive.namelist() if name.endswith(".svg")]
+    check(len(diagrams) == 1, f"Missing diagram in {archive.filename}")
+    svg = ET.fromstring(archive.read(diagrams[0]))
+    check("viewBox" in svg.attrib and svg.find(".//{*}text") is not None, "Non-portable SVG")
+    check(all(word in "".join(svg.itertext()) for word in ["Draft", "Print"]), "Diagram labels")
+
+
+def check_docx(path):
+    with ZipFile(path) as archive:
+        check_archive(archive, ET.fromstring(archive.read("docProps/core.xml")))
+        doc = ET.fromstring(archive.read("word/document.xml"))
+        notes = ET.fromstring(archive.read("word/footnotes.xml"))
+        body = "".join(node.text or "" for node in doc.iter(WORD + "t"))
+        check_content(body + "".join(notes.itertext()), "DOCX")
+        check(body.count(GOLDEN["title"]) == 1, "Duplicate DOCX title")
+        ids = {node.get(WORD + "name") for node in doc.iter(WORD + "bookmarkStart")}
+        anchors = [node.get(WORD + "anchor") for node in doc.iter(WORD + "hyperlink") if node.get(WORD + "anchor")]
+        check(not set(anchors) - ids, f"Broken Word links {set(anchors) - ids}")
+        check(all(anchors.count(h) >= 2 for h in GOLDEN["headings"][:2]), "Word cross-chapter links")
+        refs = [node.get(WORD + "id") for node in doc.iter(WORD + "footnoteReference")]
+        definitions = {node.get(WORD + "id"): "".join(node.itertext()) for node in notes.iter(WORD + "footnote")}
+        check([definitions.get(key, "").strip() for key in refs] == GOLDEN["noteText"], "Word note targets")
+        check(len(doc.findall(".//{*}oMath")) == 1, "Missing native Word equation")
+        check(len(doc.findall(".//" + WORD + "tbl")) == 1, "Missing Word table")
+        check(len(doc.findall(".//" + WORD + "drawing")) == 2, "Word image count")
+        check(sum(br.get(WORD + "type") == "page" for br in doc.iter(WORD + "br")) == 1,
+              "Word chapter page break")
+
+
+def check_epub(path):
+    with ZipFile(path) as archive:
+        check(archive.read("mimetype") == b"application/epub+zip", "EPUB mimetype")
+        container = ET.fromstring(archive.read("META-INF/container.xml"))
+        opf = container.find(".//{*}rootfile").attrib["full-path"]
+        package = ET.fromstring(archive.read(opf))
+        check_archive(archive, package)
+        files = {name: ET.fromstring(archive.read(name)) for name in archive.namelist() if name.endswith(".xhtml")}
+        ids = {name: {n.get("id") for n in doc.iter() if n.get("id")} for name, doc in files.items()}
+        text = []
+        anchors = []
+        for name, doc in files.items():
+            text.extend(doc.find(".//{*}body").itertext())
+            for node in doc.iter():
+                url = node.get("href") or node.get("src")
+                if not url or urlsplit(url).scheme:
+                    continue
+                parts = urlsplit(url)
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(name), unquote(parts.path))) if parts.path else name
+                check(target in archive.namelist(), f"{name} refers to missing {target}")
+                if parts.fragment:
+                    fragment = unquote(parts.fragment)
+                    check(fragment in ids.get(target, set()), f"{name} has a dangling link {url}")
+                    anchors.append(fragment)
+        check_content("".join(text), "EPUB")
+        check(all(anchors.count(h) >= 2 for h in GOLDEN["headings"][:2]), "EPUB chapter links")
+        for tag, count in [("math", 1), ("table", 1), ("img", 2)]:
+            check(sum(len(doc.findall(".//{*}" + tag)) for doc in files.values()) == count, f"EPUB {tag} count")
+
+
+if __name__ == "__main__":
+    directory = Path(sys.argv[1])
+    for extension, verify in [("html", check_html), ("docx", check_docx), ("epub", check_epub)]:
+        verify(directory / f'{GOLDEN["title"]}.{extension}')
+        print("Verified", extension.upper())

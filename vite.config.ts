@@ -28,6 +28,6 @@ export default defineConfig(async () => ({
       ignored: ["**/src-tauri/**"],
     },
   },
-  test: { environment: "node", include: ["src/**/*.test.ts"] },
+  test: { environment: "node", include: ["src/**/*.test.ts"], css: { include: [/katex\.min\.css/] } },
   build: { rollupOptions: { input: ["index.html", "view.html"] } },
 }));

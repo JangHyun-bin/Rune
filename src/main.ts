@@ -1087,7 +1087,7 @@ async function preflightCurrentProject(project: RuneProject): Promise<ProjectDia
   return inspection.diagnostics;
 }
 
-async function projectPublication(project: RuneProject, profile: PublishingProfile): Promise<{
+async function projectPublication(project: RuneProject, profile: PublishingProfile, forPandoc = false): Promise<{
   publication: ProjectPublication;
   documents: ProjectDocument[];
 }> {
@@ -1099,6 +1099,7 @@ async function projectPublication(project: RuneProject, profile: PublishingProfi
   }
   const { documents, library, styledCitations } = checked.inspection;
   const publication = await buildProjectPublication(project, documents, {
+    forPandoc,
     workspaceRoot: checked.root,
     theme: profile.theme,
     pageSize: profile.pageSize,
@@ -1135,7 +1136,9 @@ async function publishProject(project: RuneProject, profile: PublishingProfile):
   try {
     const root = currentFolder;
     if (!root) throw new Error("No workspace folder");
-    const { publication, documents } = await projectPublication(project, profile);
+    const { publication, documents } = await projectPublication(
+      project, profile, profile.format === "docx" || profile.format === "epub",
+    );
     if (profile.format === "pdf") {
       await printHtmlDocument(previewPublicationHtml(publication), project.title);
       return true;

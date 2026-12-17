@@ -62,6 +62,12 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("single-document publication", () => {
+  it("embeds local WOFF2 for math only and never exports app-specific font URLs", async () => {
+    const { html } = await buildDocumentPublication("$E=mc^2$", "Title", null, "math.html");
+    expect(html).toContain("data:font/woff2;base64,");
+    expect(html).not.toMatch(/url\([^)]*KaTeX_/);
+    expect(buildHtmlDocument("Title", "Plain text")).not.toContain("@font-face");
+  });
   it("resolves local images once, preserves suffixes and rebases ordinary links", async () => {
     const publication = await buildDocumentPublication([
       "---", 'lang: "fr-ca"', "---", "# Intro",

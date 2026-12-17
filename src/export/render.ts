@@ -6,25 +6,32 @@ import { markdownHeadingSlug } from "../editor/markdownLinks";
 // PluginSimple: (md: MarkdownIt) => void
 type PluginSimple = (md: MarkdownIt) => void;
 
+export interface RenderedHeading {
+  id: string;
+  level: number;
+  text: string;
+}
+
 interface FootnoteDefinition {
   label: string;
   id: string;
   content: string;
 }
 
-interface RuneRenderEnv {
+interface RuneRenderEnv extends RenderOptions {
+  definitions?: { id: string; line: number }[];
   footnotesByLabel?: Map<string, FootnoteDefinition>;
   footnoteOrder?: string[];
   footnoteNumbers?: Map<string, number>;
   footnoteRefCounts?: Map<string, number>;
   footnoteBackrefs?: Map<string, string[]>;
-  idPrefix?: string;
   headingCounts?: Map<string, number>;
-  citationHtml?: ReadonlyMap<string, { html: string; source: string }>;
-  rewriteHref?: (href: string, kind: "link" | "image") => string;
+  headingIds?: Set<string>;
 }
 
 export interface RenderOptions {
+  onHeading?: (heading: RenderedHeading) => void;
+  embedDiagrams?: boolean;
   idPrefix?: string;
   citationHtml?: ReadonlyMap<string, { html: string; source: string }>;
   rewriteHref?: (href: string, kind: "link" | "image") => string;
@@ -62,9 +69,8 @@ installProjectRenderRules(md);
 
 /** 동기 마크다운→HTML (테스트/단순 미리보기용; mermaid 미처리). */
 export function mdRender(s: string, options: RenderOptions = {}): string {
-  const { markdown, footnotes } = prepareMarkdown(s);
-  const env = createRenderEnv(footnotes, options);
-  return appendFootnotes(md.render(markdown, env), env);
+  const env = createRenderEnv(options);
+  return appendFootnotes(md.render(stripFrontMatter(s), env), env);
 }
 
 let mermaidReady = false;
@@ -76,7 +82,7 @@ export async function renderBody(markdown: string, options: RenderOptions = {}):
   if (matches.length > 0) {
     const mermaid = (await import("mermaid")).default;
     if (!mermaidReady) {
-      mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
+      mermaid.initialize({ startOnLoad: false, securityLevel: "strict", htmlLabels: false });
       mermaidReady = true;
     }
     let seq = 0;
@@ -85,7 +91,9 @@ export async function renderBody(markdown: string, options: RenderOptions = {}):
       try {
         const renderId = `exp-${(options.idPrefix ?? "").replace(/[^A-Za-z0-9_-]/g, "-")}${seq++}`;
         const { svg } = await mermaid.render(renderId, code);
-        html = html.replace(m[0], `<div class="mermaid">${svg}</div>`);
+        // Pandoc's HTML reader lowercases SVG attributes such as viewBox.
+        const diagram = options.embedDiagrams ? embeddedDiagram(svg) : svg;
+        html = html.replace(m[0], () => `<div class="mermaid">${diagram}</div>`);
       } catch {
         html = html.replace(m[0], `<pre>${m[1]}</pre>`);
       }
@@ -94,74 +102,53 @@ export async function renderBody(markdown: string, options: RenderOptions = {}):
   return html;
 }
 
+function embeddedDiagram(svg: string): string {
+  const bytes = new TextEncoder().encode(svg);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return `<img alt="Mermaid" src="data:image/svg+xml;base64,${btoa(binary)}">`;
+}
+
 function decodeEntities(s: string): string {
   const el = document.createElement("textarea");
   el.innerHTML = s;
   return el.value;
 }
 
-function prepareMarkdown(source: string): { markdown: string; footnotes: FootnoteDefinition[] } {
-  return extractFootnotes(stripFrontMatter(source));
-}
-
 function stripFrontMatter(source: string): string {
   const hasBom = source.charCodeAt(0) === 0xfeff;
   const body = hasBom ? source.slice(1) : source;
+  if (!body.startsWith("---")) return source;
   const lines = body.split(/\r?\n/);
   if (!/^---[ \t]*$/.test(lines[0] ?? "")) return source;
 
   for (let i = 1; i < lines.length; i++) {
     if (/^(---|\.\.\.)[ \t]*$/.test(lines[i])) {
-      return lines.slice(i + 1).join("\n");
+      return "\n".repeat(i + 1) + lines.slice(i + 1).join("\n");
     }
   }
   return source;
 }
 
-function extractFootnotes(source: string): { markdown: string; footnotes: FootnoteDefinition[] } {
-  const footnotes: FootnoteDefinition[] = [];
-  const kept: string[] = [];
-  const lines = source.split(/\r?\n/);
-
-  for (let i = 0; i < lines.length; i++) {
-    const match = lines[i].match(/^[ \t]{0,3}\[\^([^\]\n]+)\]:[ \t]*(.*)$/);
-    if (!match) {
-      kept.push(lines[i]);
-      continue;
-    }
-
-    const label = match[1].trim();
-    const contentLines = [match[2]];
-    while (i + 1 < lines.length) {
-      const continuation = lines[i + 1].match(/^(?: {4}|\t)(.*)$/);
-      if (!continuation) break;
-      contentLines.push(continuation[1]);
-      i++;
-    }
-
-    if (label.length > 0) {
-      footnotes.push({
-        label,
-        id: markdownFootnoteId(label),
-        content: contentLines.join("\n").trim(),
-      });
-    }
-  }
-
-  return { markdown: kept.join("\n"), footnotes };
+export function footnoteDefinitions(source: string): { id: string; line: number }[] {
+  if (!source.includes("[^")) return [];
+  const definitions: { id: string; line: number }[] = [];
+  md.block.parse(stripFrontMatter(source).replace(/\r\n?/g, "\n"), md, { definitions }, []);
+  return definitions;
 }
 
-function createRenderEnv(footnotes: FootnoteDefinition[], options: RenderOptions = {}): RuneRenderEnv {
+function createRenderEnv(options: RenderOptions): RuneRenderEnv {
   return {
-    footnotesByLabel: new Map(footnotes.map((footnote) => [footnote.label, footnote])),
+    ...options,
+    footnotesByLabel: new Map(),
     footnoteOrder: [],
     footnoteNumbers: new Map(),
     footnoteRefCounts: new Map(),
     footnoteBackrefs: new Map(),
-    idPrefix: options.idPrefix,
     headingCounts: new Map(),
-    citationHtml: options.citationHtml,
-    rewriteHref: options.rewriteHref,
+    headingIds: new Set(),
   };
 }
 
@@ -178,14 +165,14 @@ function appendFootnotes(html: string, env: RuneRenderEnv): string {
     .map((label) => {
       const footnote = footnotes.get(label);
       if (!footnote) return "";
-      const body = md.renderInline(footnote.content, createRenderEnv([], {
+      const body = md.renderInline(footnote.content, createRenderEnv({
         idPrefix: env.idPrefix,
         citationHtml: env.citationHtml,
         rewriteHref: env.rewriteHref,
       }));
       const backrefs = env.footnoteBackrefs?.get(label) ?? [`fnref-${scopedId(env, footnote.id)}`];
       const links = backrefs
-        .map((refId, index) => `<a class="footnote-backref" href="#${refId}" aria-label="Back to reference ${index + 1}">&#8617;</a>`)
+        .map((refId, index) => `<a role="doc-backlink" class="footnote-backref" href="#${refId}" aria-label="Back to reference ${index + 1}">&#8617;</a>`)
         .join(" ");
       return `<li id="fn-${scopedId(env, footnote.id)}">${body} ${links}</li>`;
     })
@@ -224,6 +211,28 @@ function calloutPlugin(markdownIt: MarkdownIt): void {
 }
 
 function footnoteRefPlugin(markdownIt: MarkdownIt): void {
+  // Let MarkdownIt consume code blocks before considering footnote definitions.
+  markdownIt.block.ruler.before("reference", "rune_footnote_definition", (state, start, end, silent) => {
+    if (state.sCount[start] - state.blkIndent >= 4) return false;
+    const from = state.bMarks[start] + state.tShift[start];
+    if (!state.src.startsWith("[^", from)) return false;
+    const match = /^\[\^([^\]]+)\]:[ \t]*(.*)$/.exec(state.src.slice(from, state.eMarks[start]));
+    const label = match?.[1].trim();
+    if (!match || !label) return false;
+    if (silent) return true;
+
+    const env = state.env as RuneRenderEnv;
+    const id = markdownFootnoteId(label);
+    let next = start + 1;
+    while (next < end && state.sCount[next] >= state.blkIndent + 4) next++;
+    const continuation = state.getLines(start + 1, next, state.blkIndent + 4, false);
+    const content = (match[2] + "\n" + continuation).trim();
+    env.footnotesByLabel?.set(label, { label, id, content });
+    env.definitions?.push({ id, line: start + 1 });
+    state.line = next;
+    return true;
+  }, { alt: ["paragraph"] });
+
   markdownIt.inline.ruler.after("emphasis", "rune_footnote_ref", (state, silent) => {
     if (state.src.charCodeAt(state.pos) !== 0x5b || state.src.charCodeAt(state.pos + 1) !== 0x5e) return false;
 
@@ -263,7 +272,7 @@ function footnoteRefPlugin(markdownIt: MarkdownIt): void {
     backrefs.push(refId);
     renderEnv.footnoteBackrefs?.set(label, backrefs);
 
-    return `<sup class="footnote-ref" id="${refId}"><a href="#fn-${scopedFootnoteId}">${number}</a></sup>`;
+    return `<sup class="footnote-ref" id="${refId}"><a role="doc-noteref" href="#fn-${scopedFootnoteId}">${number}</a></sup>`;
   };
 }
 
@@ -294,10 +303,13 @@ function installProjectRenderRules(markdownIt: MarkdownIt): void {
       const heading = (tokens[idx + 1]?.content ?? "").replace(/\[!rune-cite-\d+\]/g,
         (match) => renderEnv.citationHtml?.get(match)?.source ?? match);
       const base = markdownHeadingSlug(heading) || "section";
-      const count = (renderEnv.headingCounts?.get(base) ?? 0) + 1;
+      let count = (renderEnv.headingCounts?.get(base) ?? 0) + 1;
+      let id = scopedId(renderEnv, count === 1 ? base : `${base}-${count}`);
+      while (renderEnv.headingIds?.has(id)) id = scopedId(renderEnv, `${base}-${++count}`);
       renderEnv.headingCounts?.set(base, count);
-      const suffix = count === 1 ? "" : `-${count}`;
-      tokens[idx].attrSet("id", scopedId(renderEnv, `${base}${suffix}`));
+      renderEnv.headingIds?.add(id);
+      tokens[idx].attrSet("id", id);
+      renderEnv.onHeading?.({ id, level: Number(tokens[idx].tag.slice(1)), text: heading });
     }
     return defaultHeadingOpen(tokens, idx, options, env, self);
   };
