@@ -180,7 +180,12 @@ export async function exportPdf(markdown: string, title: string, sourcePath: str
 export async function printHtmlDocument(html: string, title: string): Promise<void> {
   const iframe = document.createElement("iframe");
   iframe.setAttribute("title", title);
-  Object.assign(iframe.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
+  // WebKit measures fluid SVGs and viewport-relative images before entering print media.
+  // Give them a real layout box outside the visible editor.
+  Object.assign(iframe.style, {
+    position: "fixed", right: "100%", top: "0", width: "100vw", height: "100vh",
+    border: "0", pointerEvents: "none",
+  });
   document.body.appendChild(iframe);
   try {
     await new Promise<void>((resolve, reject) => {

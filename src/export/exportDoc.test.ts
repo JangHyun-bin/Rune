@@ -145,6 +145,7 @@ describe("HTML preview", () => {
     const iframe = body.children[0];
 
     expect(iframe.srcdoc).toContain("Book");
+    expect(iframe.style).toMatchObject({ right: "100%", width: "100vw", height: "100vh" });
     expect(iframe.contentWindow.print).not.toHaveBeenCalled();
     iframe.dispatch("load");
     await printing;

@@ -86,6 +86,13 @@ jobs:
       - name: Print through the native GTK file dialog
         if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
         run: dbus-run-session -- bash tools/linux-desktop.sh print
+      - name: Keep the printed golden fixture for inspection
+        if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-print
+          path: ${{ runner.temp }}/Rune-native.pdf
+          retention-days: 7
       - name: Sustain typing, tab switches and verified autosaves
         if: ${{ !cancelled() && steps.storage.outcome != 'skipped' }}
         env:
