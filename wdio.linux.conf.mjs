@@ -46,7 +46,8 @@ export const config = {
       env: { ...process.env, RUNE_WDIO_PID_PATH: join(ownerDir, "pid") },
     });
   },
-  afterTest() {
+  // A spec may contain several cases in the same application session.
+  after() {
     const pid = process.env.RUNE_EDITOR_PHASE === "legacy" ? legacyPid() : Number(readFileSync(join(ownerDir, "pid"), "utf8"));
     if (!Number.isSafeInteger(pid) || pid < 2 || realpathSync("/proc/" + pid + "/exe") !== realpathSync(binary)) {
       throw new Error("Cannot identify the Rune test process");
